@@ -1,12 +1,25 @@
 import Phaser from 'phaser';
-import { SUITS, handTotal } from './game.js';
+import { SUITS, CARS, GEAR, handTotal, pocketValue, knownNext } from './game.js';
 
 const C = { ink: 0x302b23, gold: 0xd6aa63, paper: 0xf6ecd5, rust: 0xad4e38, green: 0x244638 };
 
+// The run starts in daylight, crosses the ridge at dusk, and makes its last getaway by moonlight.
+const SKIES = [
+  { high: 0xefd2a0, low: 0xe6bf85, sun: 0xf9e3b1, far: 0xcf956a, near: 0xb27654, ground: 0x956045, steam: 0xffefd1 },
+  { high: 0xc9785a, low: 0xe79c62, sun: 0xffd08a, far: 0xa35d52, near: 0x7c4643, ground: 0x633b37, steam: 0xffd9b8 },
+  { high: 0x1d2a44, low: 0x35456a, sun: 0xf3ecd2, far: 0x2c3a59, near: 0x223049, ground: 0x1b263a, steam: 0xc9d4ea, night: true },
+];
+const FLIP = { fly: 330, hold: 380, turn: 110 };
+
 export class HeistScene extends Phaser.Scene {
-  constructor(onSelect, onReady) {
+  constructor(onSelect, onDrop, onReady) {
     super('heist');
     this.onSelectCard = onSelect;
+    this.onDropCard = onDrop;
+    this.held = null;
+    this.pending = null;
+    this.posse = 0;
+    this.shown = null;
     this.onSceneReady = onReady;
     this.snapshot = null;
     this.selectedId = null;
@@ -27,7 +40,17 @@ export class HeistScene extends Phaser.Scene {
       fontFamily: 'monospace', fontSize: '10px', color: '#c3b899', letterSpacing: 1,
     });
     this.cardLayer = this.add.container();
+    this.zones = this.add.container().setDepth(4).setVisible(false);
+    this.cardLayer.setDepth(5);
     this.effectsLayer = this.add.container().setDepth(10);
+    // Swiping the felt should scroll the page on a phone; only a finger on a card is ours to keep.
+    this.input.on('pointerdown', (_pointer, over) => {
+      if (this.input.manager.touch) this.input.manager.touch.capture = over.length > 0;
+    });
+    this.input.dragDistanceThreshold = 8;
+    this.input.on('dragstart', (_pointer, node) => this.pickUp(node));
+    this.input.on('drag', (pointer, node, x, y) => this.carry(pointer, node, x, y));
+    this.input.on('dragend', (_pointer, node) => this.letGo(node));
     this.signal = this.add.graphics().setDepth(11);
     this.onMotionChange = (event) => {
       this.reducedMotion = event.matches;
@@ -35,14 +58,14 @@ export class HeistScene extends Phaser.Scene {
       this.paintCards(false);
     };
     this.motionPreference.addEventListener('change', this.onMotionChange);
-    this.scale.on('resize', this.layout, this);
+    this.scale.on('resize', this.onResize, this);
     let cleanedUp = false;
     const cleanup = () => {
       if (cleanedUp) return;
       cleanedUp = true;
       this.events.off('shutdown', cleanup);
       this.events.off('destroy', cleanup);
-      this.scale.off('resize', this.layout, this);
+      this.scale.off('resize', this.onResize, this);
       this.motionPreference.removeEventListener('change', this.onMotionChange);
       this.clearEffects();
       this.windowMask.destroy();
@@ -54,6 +77,13 @@ export class HeistScene extends Phaser.Scene {
     this.onSceneReady(this);
   }
 
+  // Phaser emits `resize` every half second while the page is scrolled, even when nothing changed.
+  // Repainting then would cut off a deal in flight and drop a card being carried.
+  onResize() {
+    const { width, height } = this.scale;
+    if (width !== this.tableGeometry?.width || height !== this.tableGeometry?.height) this.layout();
+  }
+
   layout() {
     const { width: w, height: h } = this.scale;
     const compact = h <= 370;
@@ -63,7 +93,7 @@ export class HeistScene extends Phaser.Scene {
     const windowScale = windowHeight / 120;
     const windowOffset = windowTop - 18 * windowScale;
     this.tableGeometry = {
-      compact, windowScale, windowOffset,
+      width: w, height: h, compact, windowScale, windowOffset, windowTop, windowHeight, feltTop,
       cardsTop: compact ? 137 : 181,
       bannerY: 100 * windowScale + windowOffset,
     };
@@ -102,6 +132,7 @@ export class HeistScene extends Phaser.Scene {
   update(_time, delta) {
     if (this.reducedMotion) return;
     this.travel += Math.min(delta, 40) * 0.018;
+    this.posse += (this.posseTarget() - this.posse) * Math.min(1, delta / 700);
     this.paintLandscape();
     this.paintSignal();
   }
@@ -109,30 +140,39 @@ export class HeistScene extends Phaser.Scene {
   paintLandscape() {
     const g = this.landscape.clear();
     const w = this.scale.width;
-    g.fillStyle(0xe6bf85).fillRect(20, 16, w - 40, 130);
-    g.fillStyle(0xefd2a0).fillRect(20, 16, w - 40, 44);
-    g.fillStyle(0xf9e3b1).fillCircle(w * 0.74, 52, 22);
-    g.fillStyle(0xcf956a);
+    const sky = SKIES[this.snapshot?.trainIndex ?? 0];
+    g.fillStyle(sky.low).fillRect(20, 16, w - 40, 130);
+    g.fillStyle(sky.high).fillRect(20, 16, w - 40, 44);
+    if (sky.night) {
+      for (let i = 0; i < 34; i++) {
+        const twinkle = 0.35 + 0.35 * Math.sin(this.travel * 0.05 + i * 1.7);
+        g.fillStyle(0xfff4d6, this.reducedMotion ? 0.6 : twinkle).fillCircle(26 + (i * 97) % Math.max(1, w - 52), 22 + (i * 37) % 58, i % 5 === 0 ? 1.5 : 0.9);
+      }
+    }
+    g.fillStyle(sky.sun).fillCircle(w * 0.74, sky.night ? 42 : 52, sky.night ? 15 : 22);
+    if (sky.night) g.fillStyle(sky.high).fillCircle(w * 0.74 + 7, 38, 13);
+    g.fillStyle(sky.far);
     for (let x = -320; x < w + 320; x += 260) {
       const p = x - this.travel * 0.16 % 260;
       g.fillPoints([{ x: p, y: 106 }, { x: p + 50, y: 66 }, { x: p + 96, y: 66 },
         { x: p + 110, y: 79 }, { x: p + 155, y: 82 }, { x: p + 215, y: 110 }], true);
     }
-    g.fillStyle(0xb27654);
+    g.fillStyle(sky.near);
     for (let x = -230; x < w + 230; x += 210) {
       const p = x - this.travel * 0.35 % 210;
       g.fillPoints([{ x: p, y: 125 }, { x: p + 62, y: 90 }, { x: p + 90, y: 88 },
         { x: p + 108, y: 102 }, { x: p + 158, y: 104 }, { x: p + 210, y: 127 }], true);
     }
-    g.fillStyle(0x956045).fillRect(0, 122, w, 20);
+    g.fillStyle(sky.ground).fillRect(0, 122, w, 20);
     // A tiny frontier settlement moves more slowly than the trackside poles.
-    g.fillStyle(0x815a44, 0.55);
+    g.fillStyle(sky.night ? 0x0f1725 : 0x815a44, sky.night ? 0.75 : 0.55);
     const town = w + 150 - ((this.travel * 0.28 + w * 0.35) % (w + 470));
     for (let i = 0; i < 4; i++) {
       const p = town + i * 36;
       const height = i === 1 ? 25 : 14 + i * 2;
       g.fillRect(p, 121 - height, 28, height);
       g.fillRect(p - 3, 118 - height, 34, 4);
+      if (sky.night) g.fillStyle(0xffc766, 0.85).fillRect(p + 6, 124 - height, 5, 6).fillRect(p + 17, 124 - height, 5, 6).fillStyle(0x0f1725, 0.75);
     }
     g.lineStyle(2, 0x785941, 0.55);
     g.lineBetween(town + 155, 91, town + 151, 123);
@@ -159,28 +199,71 @@ export class HeistScene extends Phaser.Scene {
     for (let x = -(this.travel * 2 % 24); x < w; x += 24) {
       g.lineStyle(2, 0x6e4730).lineBetween(x, 134, x + 8, 140);
     }
+    this.paintPosse(g);
     // Soft puffs from the locomotive drift across the glass without hiding cards.
     for (let i = 0; i < 5; i++) {
       const age = (this.travel * 0.0035 + i / 5) % 1;
       const px = w + 25 - age * (w * 0.5 + 70);
       const py = 82 - age * 65 + Math.sin(age * Math.PI * 2) * 3;
-      g.fillStyle(0xffefd1, (1 - age) * 0.17);
+      g.fillStyle(sky.steam, (1 - age) * 0.17);
       g.fillEllipse(px, py, 36 + age * 55, 12 + age * 25);
     }
     g.lineStyle(1, 0xffefd1, 0.13).lineBetween(32, 28, w * 0.24, 28);
   }
 
-  sync(state, selectedId) {
+  // Riders gain on the train as your total climbs. A perfect 21 leaves them in the dust.
+  posseTarget() {
+    if (!this.shown?.handIds.length) return 0;
+    const { total, phase } = this.shown;
+    if (phase === 'result' && total <= 21) return 0;
+    return total > 21 ? 1.25 : total === 21 ? 0 : Math.max(0, (total - 9) / 12);
+  }
+
+  paintPosse(g) {
+    if (this.posse < 0.04) return;
+    const reach = (this.scale.width - 60) * 0.55;
+    for (let i = 0; i < 3; i++) {
+      const strength = this.posse - i * 0.16;
+      if (strength <= 0) continue;
+      const x = -30 + strength * reach - i * 6;
+      this.drawRider(g, x, 125 + (i % 2) * 5, 0.85 + (i % 2) * 0.12, this.travel * 0.32 + i * 2);
+    }
+  }
+
+  drawRider(g, x, y, k, stride) {
+    const color = 0x2b1d16;
+    const bob = this.reducedMotion ? 0 : Math.sin(stride) * 1.6;
+    const top = y - 16 * k + bob;
+    g.fillStyle(0xe8c79a, 0.22).fillEllipse(x - 24 * k, y + 1, 26 * k, 7 * k);
+    g.fillStyle(color).fillEllipse(x, top, 27 * k, 10 * k);
+    g.lineStyle(5 * k, color).lineBetween(x + 10 * k, top - 1, x + 18 * k, top - 10 * k);
+    g.fillStyle(color).fillEllipse(x + 21 * k, top - 10 * k, 11 * k, 5 * k);
+    g.lineStyle(2.4 * k, color).lineBetween(x - 12 * k, top - 2, x - 22 * k, top + 3 * k);
+    for (const [offset, phase] of [[-9, 0], [-6, 1.6], [7, 3.1], [10, 4.6]]) {
+      const swing = this.reducedMotion ? phase - 2 : Math.sin(stride + phase) * 6;
+      g.lineStyle(2.2 * k, color).lineBetween(x + offset * k, top + 3 * k, x + (offset + swing) * k, y);
+    }
+    g.lineStyle(5 * k, color).lineBetween(x - 1 * k, top - 4 * k, x + 2 * k, top - 14 * k);
+    g.fillStyle(color).fillCircle(x + 3 * k, top - 17 * k, 3 * k);
+    g.fillEllipse(x + 3 * k, top - 19 * k, 13 * k, 2.6 * k).fillRect(x - 0.5 * k, top - 24 * k, 7 * k, 5 * k);
+  }
+
+  // With `reveal`, the drawn card turns over first and any celebration waits for the next plain sync.
+  sync(state, selectedId, { reveal = 0 } = {}) {
     const previous = this.feedback;
     const next = state ? {
       seed: state.seed, train: state.trainIndex, carriage: state.carriageIndex,
       history: state.history.length, phase: state.phase, pocketedId: state.pocketedId,
       handIds: state.hand.map((card) => card.id), total: handTotal(state.hand),
+      tossed: state.tossed, peek: knownNext(state)?.id ?? null,
     } : null;
     const newHand = !previous || !next || previous.seed !== next.seed
       || previous.train !== next.train || previous.carriage !== next.carriage
       || next.history < previous.history || (previous.phase !== 'playing' && next.phase === 'playing');
     const previousIds = new Set(newHand ? [] : previous.handIds);
+    const thrown = !newHand && next.tossed > previous.tossed ? this.cardPositions.get(previous.handIds.find((id) => !next.handIds.includes(id))) : null;
+    const peeked = !newHand && previous.peek;
+    if (peeked && next.handIds.includes(peeked)) previousIds.add(peeked);
     if (newHand) {
       this.clearEffects();
       this.cardPositions.clear();
@@ -188,27 +271,49 @@ export class HeistScene extends Phaser.Scene {
     this.snapshot = state;
     this.selectedId = selectedId;
     this.feedback = next;
-    this.paintCards(true, previousIds);
+    // The riders and the lantern must not give a face-down card away.
+    if (!reveal) this.shown = next;
+    if (thrown) this.animateToss(thrown);
+    this.paintCards(true, previousIds, reveal);
+    this.paintCaption();
     this.paintSignal();
+    if (this.reducedMotion) { this.posse = this.posseTarget(); this.paintLandscape(); }
+    if (next && newHand && next.phase === 'playing') this.openDoors();
+    const waiting = this.pending;
+    this.pending = null;
+    if (!reveal) waiting?.();
     if (!next || !previous) return;
+    const cue = (run) => { if (reveal) this.pending = run; else run(); };
     if (!newHand && next.pocketedId && previous.pocketedId !== next.pocketedId) this.animatePocket(next.pocketedId);
     if (next.phase === 'result' && (newHand || next.history > previous.history || previous.phase !== 'result')) {
-      this.celebrate(state.result.busted ? 'bust' : state.result.perfect ? 'perfect' : 'escape', {
-        amount: state.result.busted ? state.result.secured : state.result.total,
-      });
+      const { result } = state;
+      const lost = `$${(result.forfeited || result.burned).toLocaleString('en-US')}`;
+      const label = result.cracked ? `VAULT CRACKED · $${result.total.toLocaleString('en-US')}` : result.forfeited ? `VAULT SEALED · ${lost} LOST`
+        : result.burned ? `BOOM! ${lost} WENT UP WITH IT` : undefined;
+      cue(() => this.celebrate(result.busted || result.forfeited ? 'bust' : result.perfect || result.cracked ? 'perfect' : 'escape', {
+        amount: result.busted ? result.secured : result.total, label,
+      }));
     } else if (next.phase === 'playing' && next.total === 21 && (newHand || previous.total !== 21)) {
-      this.celebrate('ready', { label: '21 · THE PERFECT MOMENT' });
+      cue(() => this.celebrate('ready', { label: '21 · THE PERFECT MOMENT' }));
     }
   }
 
-  paintCards(animate, previousIds = new Set()) {
+  paintCaption() {
+    const car = CARS.find((item) => item.id === this.snapshot?.carId);
+    this.caption.setText(car && this.snapshot.hand.length ? `${car.name.toUpperCase()}  /  ${car.short.toUpperCase()}` : 'BORDERLAND RAILROAD  /  CARGO MANIFEST');
+  }
+
+  paintCards(animate, previousIds = new Set(), reveal = 0) {
     if (!this.cardLayer) return;
+    this.held = null;
+    this.zones?.setVisible(false);
     for (const card of this.cardLayer.list) this.stopObjectTweens(card);
     this.cardLayer.removeAll(true);
     const previousPositions = this.cardPositions;
     this.cardPositions = new Map();
     const { width: w, height: h } = this.scale;
-    const hand = this.snapshot?.hand.length ? this.snapshot.hand : [null, null, null];
+    const peek = this.snapshot && knownNext(this.snapshot);
+    const hand = this.snapshot?.hand.length ? [...this.snapshot.hand, ...(peek ? [peek] : [])] : [null, null, null];
     const gap = w < 480 ? 9 : 16;
     const columns = Math.min(hand.length, Math.max(2, Math.floor((w - 44) / (70 + gap))));
     const rows = Math.ceil(hand.length / columns);
@@ -273,28 +378,39 @@ export class HeistScene extends Phaser.Scene {
       text(cw / 2, cardHeight - 11, 'PRINTED LOOT', small ? 6 : 7, {
         fontFamily: 'monospace', color: '#776448', fontStyle: 'bold',
       }).setOrigin(0.5, 0);
+      if (card.id === peek?.id) {
+        g.fillStyle(0x2b3a55).fillRoundedRect(7, artY - 10, cw - 14, 22, 3);
+        text(cw / 2, artY - 5, 'UP NEXT', small ? 8 : 10, { fontFamily: 'monospace', fontStyle: 'bold', color: '#e8eefc' }).setOrigin(0.5, 0);
+        node.setAlpha(0.62);
+        this.cardLayer.add(node);
+        return;
+      }
       if (secured) {
         g.fillStyle(0x405b3d).fillRoundedRect(7, artY - 10, cw - 14, 22, 3);
         g.lineStyle(1, 0xbac593).strokeRoundedRect(7, artY - 10, cw - 14, 22, 3);
         text(cw / 2, artY - 5, 'POCKETED', small ? 8 : 10, { fontFamily: 'monospace', fontStyle: 'bold', color: '#fff0c9' }).setOrigin(0.5, 0);
       } else if (card.boosted) {
         g.fillStyle(0x405b3d).fillRoundedRect(cw - 29, artTop - 1, 23, 16, 3);
-        text(cw - 17.5, artTop + 7, '×2', 10, { fontFamily: 'monospace', color: '#fff0c9', fontStyle: 'bold' }).setOrigin(0.5);
+        text(cw - 17.5, artTop + 7, `×${GEAR.fastHands}`, 10, { fontFamily: 'monospace', color: '#fff0c9', fontStyle: 'bold' }).setOrigin(0.5);
       }
-      if (this.snapshot?.phase === 'playing' && !this.snapshot.pocketedId) {
+      const canPocket = !this.snapshot.pocketedId;
+      const canToss = this.snapshot.tossesLeft > 0 && this.snapshot.hand.length > 1;
+      if (this.snapshot.phase === 'playing' && !reveal && !secured && (canPocket || canToss)) {
         node.setInteractive(new Phaser.Geom.Rectangle(0, 0, cw, cardHeight), Phaser.Geom.Rectangle.Contains);
-        node.input.cursor = 'pointer';
+        this.input.setDraggable(node);
+        node.setData({ id: card.id, canPocket, canToss });
+        node.input.cursor = 'grab';
         node.on('pointerover', () => {
-          if (!node.getData('dealing')) node.setY(y - 6);
+          if (!node.getData('dealing') && this.held !== node) node.setY(y - 6);
         });
         node.on('pointerout', () => {
-          if (!node.getData('dealing')) node.setY(y - (selected ? 5 : 0));
+          if (!node.getData('dealing') && this.held !== node) node.setY(y - (selected ? 5 : 0));
         });
-        node.on('pointerdown', () => this.onSelectCard(card.id));
+        node.on('pointerup', () => { if (this.held !== node && !node.getData('dropped')) this.onSelectCard(card.id); });
       }
       this.cardLayer.add(node);
       const targetY = y - (selected ? 5 : 0);
-      this.cardPositions.set(card.id, { x, y: targetY, width: cw, height: cardHeight, node });
+      this.cardPositions.set(card.id, { x, y: targetY, width: cw, height: cardHeight, node, suit: card.suit });
       node.setY(targetY);
       if (animate && !previousIds.has(card.id) && !this.reducedMotion) {
         const faces = [...node.list];
@@ -306,13 +422,24 @@ export class HeistScene extends Phaser.Scene {
         node.add(back);
         const dealY = 132 * this.tableGeometry.windowScale + this.tableGeometry.windowOffset;
         node.setPosition(w - 55, dealY).setScale(0.28, 0.68).setAngle(8).setAlpha(0.4).setData('dealing', true);
+        const opening = previousIds.size === 0;
+        const suspense = reveal > FLIP.fly + FLIP.hold;
         this.tweens.add({
           targets: node, x, y: targetY, scaleX: 1, scaleY: 1, angle: 0, alpha: 1,
-          duration: 370, delay: index < 2 && previousIds.size === 0 ? index * 65 : 0,
-          ease: 'Cubic.Out', onComplete: () => node.setData('dealing', false),
+          duration: FLIP.fly, delay: opening ? 260 + index * 90 : 0,
+          ease: 'Cubic.Out', onComplete: () => { if (!suspense) node.setData('dealing', false); },
         });
-        this.tweens.add({
-          targets: back, scaleX: 0, duration: 130, delay: 75,
+        if (suspense) {
+          // Let it land face down, tremble, then turn it over where it lies.
+          this.tweens.add({ targets: node, angle: 1.6, duration: 45, delay: FLIP.fly, yoyo: true, repeat: 3 });
+          this.tweens.add({ targets: node, scaleX: 0, x: x + cw / 2, duration: FLIP.turn, delay: FLIP.fly + FLIP.hold, ease: 'Sine.In',
+            onComplete: () => {
+              faces.forEach((face) => face.setVisible(true));
+              back.destroy();
+              this.tweens.add({ targets: node, scaleX: 1, x, duration: FLIP.turn, ease: 'Sine.Out', onComplete: () => node.setData('dealing', false) });
+            } });
+        } else this.tweens.add({
+          targets: back, scaleX: 0, duration: 130, delay: opening ? 335 + index * 90 : 75,
           ease: 'Sine.In', onComplete: () => {
             faces.forEach((face) => face.setVisible(true));
             back.destroy();
@@ -326,6 +453,109 @@ export class HeistScene extends Phaser.Scene {
         }
       }
     });
+  }
+
+  // --- Handling cards: carry one up to the window to stash it or throw it out. ---
+  pickUp(node) {
+    if (!this.cardLayer.list.includes(node)) return;
+    this.held = node;
+    this.stopObjectTweens(node);
+    this.cardLayer.bringToTop(node);
+    node.setData('home', { x: node.input.dragStartX, y: node.input.dragStartY });
+    node.setScale(1.04);
+    this.game.canvas.style.cursor = 'grabbing';
+    this.showZones(node);
+  }
+
+  carry(pointer, node, x, y) {
+    if (this.held !== node) return;
+    node.setPosition(x, y).setAngle(Phaser.Math.Clamp((x - node.getData('home').x) * 0.035, -7, 7));
+    const zone = this.zoneAt(pointer);
+    if (zone !== this.hoverZone) { this.hoverZone = zone; node.setAlpha(zone ? 0.5 : 1); this.paintZones(); }
+  }
+
+  letGo(node) {
+    if (this.held !== node) return;
+    const zone = this.hoverZone;
+    this.held = null;
+    this.hoverZone = null;
+    this.zones.setVisible(false);
+    this.game.canvas.style.cursor = '';
+    // Releasing also fires pointerup on the card; that must not count as a tap.
+    node.setData('dropped', true);
+    if (zone) { this.onDropCard(zone, node.getData('id')); return; }
+    node.setAlpha(1);
+    const home = node.getData('home');
+    if (this.reducedMotion) { node.setPosition(home.x, home.y).setAngle(0).setScale(1); this.time.delayedCall(30, () => node.active && node.setData('dropped', false)); return; }
+    this.tweens.add({ targets: node, x: home.x, y: home.y, angle: 0, scale: 1, duration: 200, ease: 'Back.Out', onComplete: () => node.setData('dropped', false) });
+  }
+
+  showZones(node) {
+    const card = this.snapshot.hand.find((item) => item.id === node.getData('id'));
+    const total = handTotal(this.snapshot.hand);
+    this.zoneList = [];
+    if (node.getData('canPocket')) this.zoneList.push({ id: 'pocket', title: 'SADDLEBAG', detail: `KEEP $${pocketValue(this.snapshot, card.id).amount}`, color: 0x405b3d });
+    if (node.getData('canToss')) this.zoneList.push({ id: 'toss', title: 'OUT THE WINDOW', detail: `${total} → ${handTotal(this.snapshot.hand.filter((item) => item !== card))}`, color: 0x8b3f30 });
+    this.hoverZone = null;
+    this.paintZones();
+    this.zones.setVisible(true);
+  }
+
+  zoneAt(pointer) {
+    const { windowTop, feltTop } = this.tableGeometry;
+    if (pointer.y < windowTop - 12 || pointer.y > feltTop + 26 || pointer.x < 0 || pointer.x > this.scale.width) return null;
+    return this.zoneList[Math.min(this.zoneList.length - 1, Math.floor((pointer.x / this.scale.width) * this.zoneList.length))].id;
+  }
+
+  paintZones() {
+    const { windowTop, windowHeight } = this.tableGeometry;
+    const width = (this.scale.width - 44) / this.zoneList.length;
+    this.zones.removeAll(true);
+    this.zoneList.forEach((zone, index) => {
+      const active = zone.id === this.hoverZone;
+      const g = this.add.graphics();
+      const left = 22 + index * width + 5;
+      g.fillStyle(zone.color, active ? 0.96 : 0.74).fillRoundedRect(left, windowTop + 6, width - 10, windowHeight - 12, 7);
+      g.lineStyle(active ? 3 : 1, C.gold, active ? 1 : 0.6).strokeRoundedRect(left, windowTop + 6, width - 10, windowHeight - 12, 7);
+      const middle = left + (width - 10) / 2;
+      const size = this.scale.width < 450 ? 11 : 13;
+      this.zones.add([g,
+        this.add.text(middle, windowTop + windowHeight / 2 - 13, zone.title, { fontFamily: 'monospace', fontSize: `${size}px`, fontStyle: 'bold', color: '#f7e3b8' }).setOrigin(0.5),
+        this.add.text(middle, windowTop + windowHeight / 2 + 11, zone.detail, { fontFamily: 'Georgia, serif', fontSize: `${size + 9}px`, fontStyle: 'bold', color: '#fff6e1' }).setOrigin(0.5),
+      ]);
+    });
+  }
+
+  // Plank doors slide apart on the new carriage while its first cards are dealt.
+  openDoors() {
+    if (this.reducedMotion) return;
+    const { width: w, height: h } = this.scale;
+    const { feltTop } = this.tableGeometry;
+    const tall = h - feltTop - 3;
+    for (const side of [-1, 1]) {
+      const door = this.add.graphics({ x: side < 0 ? 0 : w / 2, y: feltTop + 3 });
+      door.fillStyle(0x5a3f2b).fillRect(0, 0, w / 2, tall);
+      for (let x = 0; x < w / 2; x += 34) door.lineStyle(2, 0x3d2a1c, 0.8).lineBetween(x, 0, x, tall);
+      door.fillStyle(0x46301f).fillRect(0, 22, w / 2, 14).fillRect(0, tall - 36, w / 2, 14);
+      door.lineStyle(3, C.gold, 0.7).strokeRoundedRect(side < 0 ? w / 2 - 22 : 10, tall / 2 - 22, 12, 44, 5);
+      this.effectsLayer.add(door);
+      this.tweens.add({ targets: door, x: side < 0 ? -w / 2 : w, duration: 420, delay: 150, ease: 'Cubic.InOut', onComplete: () => door.destroy() });
+    }
+    const car = CARS.find((item) => item.id === this.snapshot.carId);
+    if (this.snapshot.carriageIndex > 0) this.showBanner(car.name.toUpperCase(), C.gold, 850);
+  }
+
+  animateToss(card) {
+    const { windowTop, windowHeight } = this.tableGeometry;
+    this.showBanner('OUT THE WINDOW IT GOES', C.gold, 850);
+    if (this.reducedMotion) return;
+    const g = this.add.graphics({ x: card.node.x + card.width / 2, y: card.node.y + card.height / 2 });
+    g.fillStyle(C.paper).fillRoundedRect(-card.width / 2, -card.height / 2, card.width, card.height, 7);
+    g.lineStyle(2, 0xc3b899).strokeRoundedRect(-card.width / 2, -card.height / 2, card.width, card.height, 7);
+    this.drawLoot(g, card.suit, 0, 0, card.width / 90, C.ink, true);
+    this.effectsLayer.add(g);
+    this.tweens.add({ targets: g, x: this.scale.width * 0.55, y: windowTop + windowHeight * 0.5, scale: 0.42, angle: 200, duration: 300, ease: 'Cubic.Out',
+      onComplete: () => this.tweens.add({ targets: g, x: -60, y: windowTop + windowHeight * 0.85, angle: 620, scale: 0.12, alpha: 0.3, duration: 480, ease: 'Sine.In', onComplete: () => g.destroy() }) });
   }
 
   stopObjectTweens(object) {
@@ -345,7 +575,7 @@ export class HeistScene extends Phaser.Scene {
     if (!this.signal) return;
     const g = this.signal.clear();
     const w = this.scale.width;
-    const total = this.snapshot?.hand.length ? handTotal(this.snapshot.hand) : 0;
+    const total = this.shown?.handIds.length ? this.shown.total : 0;
     const color = total > 21 ? C.rust : total === 21 ? C.gold : total >= 18 ? 0xd19149 : 0x88a179;
     const pulse = this.reducedMotion ? 0.12 : 0.13 + Math.sin(this.travel * 0.25) * 0.055;
     g.fillStyle(0x283b2d, 0.95).fillRoundedRect(w - 63, 30, 26, 32, 5);
@@ -363,10 +593,10 @@ export class HeistScene extends Phaser.Scene {
     const x = card.x + card.width / 2;
     const y = card.y + card.height / 2;
     if (!this.reducedMotion) {
-      const stamp = this.add.graphics({ x, y });
+      const stamp = this.add.graphics({ x: card.width / 2, y: card.height / 2 });
       stamp.lineStyle(3, C.gold, 0.8).strokeCircle(0, 0, card.width * 0.36);
       stamp.lineStyle(1, C.gold, 0.65).strokeCircle(0, 0, card.width * 0.29);
-      this.effectsLayer.add(stamp);
+      card.node.add(stamp);
       stamp.setScale(1.55).setAlpha(0);
       this.tweens.add({ targets: stamp, scale: 1, alpha: 1, duration: 180, ease: 'Back.Out',
         onComplete: () => this.tweens.add({ targets: stamp, alpha: 0, scale: 1.2, duration: 260, onComplete: () => stamp.destroy() }) });
@@ -602,7 +832,7 @@ export class HeistScene extends Phaser.Scene {
   }
 }
 
-export function mountGame(onSelect, onReady) {
+export function mountGame(onSelect, onDrop, onReady) {
   const parent = document.querySelector('#game-table');
   const game = new Phaser.Game({
     type: Phaser.AUTO,
@@ -610,13 +840,14 @@ export function mountGame(onSelect, onReady) {
     backgroundColor: '#244238',
     // The observer below skips hidden boards, avoiding zero-size WebGL framebuffers on quit.
     scale: { mode: Phaser.Scale.NONE, width: parent.clientWidth, height: parent.clientHeight },
-    scene: new HeistScene(onSelect, onReady),
+    scene: new HeistScene(onSelect, onDrop, onReady),
     render: { antialias: true, pixelArt: false },
     audio: { noAudio: true },
     banner: false,
   });
   const observer = new ResizeObserver(() => {
-    if (parent.clientWidth > 0 && parent.clientHeight > 0) game.scale.resize(parent.clientWidth, parent.clientHeight);
+    const { clientWidth: width, clientHeight: height } = parent;
+    if (width > 0 && height > 0) game.scale.resize(width, height);
   });
   observer.observe(parent);
   game.events.once('destroy', () => observer.disconnect());

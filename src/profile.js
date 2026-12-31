@@ -8,7 +8,7 @@ export const RANKS = [
 ];
 
 export function freshProfile() {
-  return { version: 1, reputation: 0, runs: 0, wins: 0, bestTake: 0, sound: true };
+  return { version: 1, reputation: 0, runs: 0, wins: 0, bestTake: 0, sound: true, daily: { day: '', best: 0 } };
 }
 
 export function normalizeProfile(value) {
@@ -19,6 +19,9 @@ export function normalizeProfile(value) {
   }
   profile.wins = Math.min(profile.wins, profile.runs);
   if (typeof value.sound === 'boolean') profile.sound = value.sound;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value.daily?.day) && Number.isSafeInteger(value.daily.best) && value.daily.best >= 0) {
+    profile.daily = { day: value.daily.day, best: value.daily.best };
+  }
   return profile;
 }
 
@@ -41,7 +44,10 @@ export function earnReputation(profile, amount) {
 
 export function recordRun(profile, state) {
   if (!['won', 'lost'].includes(state.phase)) return profile;
-  return { ...profile, runs: profile.runs + 1, wins: profile.wins + Number(state.phase === 'won'), bestTake: Math.max(profile.bestTake, state.totalLoot) };
+  const take = Math.max(0, state.totalLoot);
+  const daily = !state.daily ? profile.daily
+    : { day: state.daily, best: state.daily === profile.daily?.day ? Math.max(profile.daily.best, take) : take };
+  return { ...profile, runs: profile.runs + 1, wins: profile.wins + Number(state.phase === 'won'), bestTake: Math.max(profile.bestTake, take), daily };
 }
 
 export function loadProfile(storage) {

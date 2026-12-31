@@ -1,5 +1,5 @@
 const SCENES = new Set(['welcome', 'playing', 'camp', 'result', 'end']);
-const CUES = new Set(['deal', 'pocket', 'escape', 'bust', 'perfect', 'levelup', 'contract', 'equip', 'win', 'lose']);
+const CUES = new Set(['deal', 'pocket', 'escape', 'bust', 'perfect', 'levelup', 'contract', 'equip', 'win', 'lose', 'toss', 'suspense', 'door', 'vault']);
 
 /**
  * Small, procedural soundtrack: paper, coins, plucked strings, and a distant train.
@@ -107,6 +107,28 @@ export class SoundEngine {
         this._noise(t, 0.065, 0.13 * strength, 2400, 'bandpass');
         this._noise(t + 0.035, 0.08, 0.075 * strength, 1600, 'bandpass');
         this._tone(t + 0.055, 185, 0.055, 0.12 * strength, 'sine', 110);
+        break;
+      case 'suspense':
+        // Two heartbeats while a dangerous card lies face down.
+        for (const beat of [0, 0.36]) {
+          this._tone(t + beat, 62, 0.13, 0.3 * strength, 'sine', 44);
+          this._tone(t + beat + 0.13, 55, 0.12, 0.2 * strength, 'sine', 40);
+        }
+        break;
+      case 'toss':
+        this._noise(t, 0.3, 0.17 * strength, 900, 'bandpass');
+        this._noise(t + 0.12, 0.34, 0.1 * strength, 2600, 'bandpass');
+        this._tone(t + 0.04, 620, 0.34, 0.05 * strength, 'sine', 190);
+        break;
+      case 'door':
+        this._noise(t, 0.34, 0.15 * strength, 320, 'lowpass');
+        this._tone(t + 0.02, 98, 0.12, 0.16 * strength, 'triangle', 74);
+        this._tone(t + 0.36, 130, 0.09, 0.15 * strength, 'triangle', 80);
+        break;
+      case 'vault':
+        for (let i = 0; i < 5; i += 1) this._tone(t + i * 0.07, 1500 + i * 120, 0.03, 0.07 * strength, 'square');
+        this._tone(t + 0.4, 82, 0.35, 0.22 * strength, 'triangle', 52);
+        [293.66, 392, 493.88, 587.33, 783.99].forEach((note, i) => pluck(0.5 + i * 0.075, note, 0.42));
         break;
       case 'pocket':
         pluck(0, 880, 0.2, 0.12);
