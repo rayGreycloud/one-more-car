@@ -1,12 +1,17 @@
 import './style.css';
-import { createRun, chooseEquipment, handTotal, payout, bustRisk, pocket, pocketValue, hit, stand, advance, leaveTrain, EQUIPMENT, TRAINS, SIDE_JOBS } from './game.js';
+import { createRun, handTotal, payout, bustRisk, pocket, pocketValue, toss, knownNext, getawayLadder, vaultOffer, EQUIPMENT, TRAINS, SIDE_JOBS, CARS, SUITS, VAULT } from './game.js';
 import { mountGame } from './scene.js';
 import { SoundEngine } from './audio.js';
 import { RANKS, freshProfile, loadProfile, saveProfile, rankProgress, unlockedEquipment, earnReputation, recordRun } from './profile.js';
-import { getGuideMessage, getTrainBriefing } from './guide.js';
+import { getGuideMessage, getTrainBriefing, glimpseVerdict } from './guide.js';
+import { applyMove, newRun, saveRun, loadRun, clearRun, dailySeed, dayStamp, DAILY_UNLOCKS } from './run.js';
+import { outlawName, deeds, trainMarks, shareText, runStats } from './legend.js';
 
 const $ = (selector) => document.querySelector(selector);
-const money = (value) => `$${value.toLocaleString('en-US')}`;
+const money = (value) => `${value < 0 ? '−' : ''}$${Math.abs(value).toLocaleString('en-US')}`;
+const carOf = (state) => CARS.find((item) => item.id === (state?.carId ?? 'passenger'));
+const suitOf = (card) => SUITS.find((item) => item.id === card.suit);
+const cardLabel = (card) => `${card.rank}${suitOf(card).symbol}`;
 const times = (value) => `×${Number(value.toFixed(3))}`;
 const icons = {
   train: '<path d="M4 16h17v-6h-7V4H8v8H4z"/><path d="M9 5h4v4H9zM3 16h19M15 10V7h3v3"/><circle cx="8" cy="19" r="2"/><circle cx="17" cy="19" r="2"/>',
@@ -16,6 +21,12 @@ const icons = {
   hand: '<path d="M6 13V7a2 2 0 0 1 4 0v5-8a2 2 0 0 1 4 0v8-6a2 2 0 0 1 4 0v7l2-2c2-2 4 0 2 3l-5 7H9l-6-6c-2-3 0-5 3-2z"/>',
   diamond: '<path d="m3 8 5-5h8l5 5-9 14zM3 8h18M8 3l4 19 4-19"/>',
   shoe: '<path d="M5 3h4v10c0 5 6 5 6 0V3h4v10c0 11-14 11-14 0zM6 7h2m8 0h2M6 11h2m8 0h2"/>',
+  mail: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 7 9-7"/>',
+  crown: '<path d="m3 7 4 5 5-8 5 8 4-5-2 12H5z"/>',
+  safe: '<rect x="3" y="3" width="18" height="16" rx="2"/><circle cx="12" cy="11" r="4"/><path d="M12 7v2m0 4v2m-4-4h2m4 0h2M6 19v2m12-2v2"/>',
+  moon: '<path d="M20 14A8 8 0 1 1 10 4a7 7 0 0 0 10 10z"/>',
+  flame: '<path d="M12 3c1 4 6 6 6 11a6 6 0 0 1-12 0c0-3 2-4 2-7 2 1 3 2 3 4 1-2 2-4 1-8z"/>',
+  window: '<rect x="4" y="3" width="16" height="18" rx="2"/><path d="M4 12h16M12 3v18"/>',
   arrow: '<path d="M4 12h16m-6-6 6 6-6 6"/>',
   deck: '<rect x="7" y="3" width="13" height="17" rx="2"/><path d="M4 6H3v16h13M14 7l3 5-3 5-3-5z"/>',
   sound: '<path d="m3 9 4 0 5-5v16l-5-5H3zM16 8c3 2 3 6 0 8m3-11c5 4 5 10 0 14"/>',
@@ -54,26 +65,27 @@ $('#app').innerHTML = `
         <p class="sidebar-note">“Enough” is a word for honest folk.</p>
       </aside>
       <section class="play-area" aria-label="Blackjack table">
-        <div class="table-heading"><div><span class="eyebrow" id="carriage-label">CARRIAGE 01 OF 03</span><h2 id="carriage-title">A promising start.</h2></div><div class="table-meta"><span class="rule-tag" id="rule-tag">★ AN EASY MARK</span><button class="mini-rank" id="mini-rank" data-action="reputation">LV. 1 · Greenhorn</button></div></div>
+        <div class="table-heading"><div><span class="eyebrow" id="carriage-label">CARRIAGE 01 OF 03</span><h2 id="carriage-title">Passenger Car</h2><p class="car-twist" id="car-twist"></p></div><div class="table-meta"><span class="rule-tag" id="rule-tag">★ AN EASY MARK</span><button class="mini-rank" id="mini-rank" data-action="reputation">LV. 1 · Greenhorn</button></div></div>
         <div class="mobile-target" id="mobile-target">Train haul $0 / $200</div>
         <div class="side-job" id="side-job"><span class="side-job-icon">${icon('star', 19)}</span><div><strong>There’s more to a job than the gold.</strong><span>Complete side jobs to grow your reputation.</span></div><span class="side-job-reward">+10 REP</span></div>
         <div class="table-frame"><div id="game-table" role="img" aria-label="Playing cards on a train carriage table. Card controls are available immediately after the canvas."></div></div>
         <div id="hand-access" class="hand-access" aria-label="Select a card to pocket"></div>
         <div class="table-ledger">
-          <div class="alarm-block"><span class="eyebrow">HAND TOTAL · KEEP ≤ 21</span><div><strong id="alarm-value">—</strong><span class="out-of"> / 21</span><span class="risk-label" id="risk-label">WAITING TO BOARD</span></div><div class="alarm-track"><span id="alarm-fill"></span></div></div>
+          <div class="alarm-block"><span class="eyebrow">HAND TOTAL · KEEP ≤ 21</span><div><strong id="alarm-value">—</strong><span class="out-of"> / 21</span><span class="risk-label" id="risk-label">WAITING TO BOARD</span></div></div>
           <div class="payout-block"><span class="eyebrow">CASH OUT NOW</span><strong id="escape-value">$0</strong><span id="escape-math">Loose loot × getaway bonus</span></div>
-          <div class="secured-block"><span class="eyebrow">ALREADY SAFE</span><strong id="secured-value">$0</strong><span>Yours, even if you bust.</span></div>
+          <div class="secured-block"><span class="eyebrow">ALREADY SAFE</span><strong id="secured-value">$0</strong><span id="secured-note">Yours, even if you bust.</span></div>
         </div>
-        <div class="bonus-strip" id="bonus-strip" aria-label="Active equipment bonuses" hidden></div>
+        <div class="ladder" id="ladder" role="group"></div>
+        <div class="action-panel" id="action-panel">
+          <div class="action-buttons"><button class="button button-primary" id="hit-button" data-action="hit" disabled><span class="action-copy"><strong>Draw a card</strong><small id="draw-detail">More loot. More risk.</small></span><kbd>H</kbd></button><button class="button button-escape" id="stand-button" data-action="stand" disabled><span class="action-copy"><strong id="cashout-label">Cash out</strong><small id="cashout-detail">End this hand safely</small></span><kbd>S</kbd></button><button class="button button-pocket" id="pocket-button" data-action="pocket" disabled>${icon('bag', 19)}<span class="action-copy"><strong id="pocket-label">Pocket a card</strong><small id="pocket-detail">Select a card first</small></span><kbd>P</kbd></button><button class="button button-toss" id="toss-button" data-action="toss" disabled>${icon('window', 19)}<span class="action-copy"><strong id="toss-label">Toss a card</strong><small id="toss-detail">Select a card first</small></span><kbd>T</kbd></button></div>
+          <p class="action-hint" id="action-hint"></p>
+        </div>
+        <div class="result-panel" id="result-panel" tabindex="-1" role="group" aria-label="Carriage result" hidden></div>
+        <div class="bonus-strip" id="bonus-strip" aria-label="Active bonuses" hidden></div>
         <section class="guide-panel" id="guide-panel" aria-label="Dusty’s advice">
           <div class="dusty-portrait mood-welcome" id="guide-portrait" aria-hidden="true"></div>
           <div class="guide-copy"><span class="guide-name">DUSTY <span>YOUR GETAWAY GUIDE</span></span><strong id="guide-title"></strong><p id="guide-text"></p><small id="guide-hint"></small></div>
         </section>
-        <div class="action-panel" id="action-panel">
-          <div class="action-buttons"><button class="button button-primary" id="hit-button" data-action="hit" disabled><span class="action-copy"><strong>Draw a card</strong><small id="draw-detail">More loot. More risk.</small></span><kbd>H</kbd></button><button class="button button-escape" id="stand-button" data-action="stand" disabled><span class="action-copy"><strong id="cashout-label">Cash out</strong><small>End this hand safely</small></span><kbd>S</kbd></button><button class="button button-pocket" id="pocket-button" data-action="pocket" disabled>${icon('bag', 19)}<span class="action-copy"><strong id="pocket-label">Pocket a card</strong><small id="pocket-detail">Tap a card first</small></span><kbd>P</kbd></button></div>
-          <p class="action-hint" id="action-hint">Select a card to lock in its loot at the current getaway multiplier. Its alarm value stays.</p>
-        </div>
-        <div class="result-panel" id="result-panel" hidden></div>
         <p class="table-footnote"><span>POCKET ONCE. PUSH YOUR LUCK. DON’T GET GREEDY.</span><span>21 = PERFECT GETAWAY</span></p>
       </section>
     </main>
@@ -86,15 +98,18 @@ $('#app').innerHTML = `
 `;
 
 let state = null;
+let run = null;
+let reveal = null;
+let resultShownAt = 0;
 let atMainMenu = false;
 let selectedId = null;
 let scene = null;
 let dialogKind = '';
 let soundEnabled = false;
 const soundEngine = new SoundEngine();
-let profileLoad;
-try { profileLoad = loadProfile(window.localStorage); }
-catch { profileLoad = { profile: freshProfile(), available: false }; }
+let storage = null;
+try { storage = window.localStorage; } catch { /* Private modes can refuse storage; the game still plays. */ }
+const profileLoad = storage ? loadProfile(storage) : { profile: freshProfile(), available: false };
 let profile = profileLoad.profile;
 let storageAvailable = profileLoad.available;
 let recentPromotion = null;
@@ -128,8 +143,7 @@ function showMoney(element, value) {
 }
 
 function persistProfile() {
-  try { storageAvailable = saveProfile(window.localStorage, profile); }
-  catch { storageAvailable = false; }
+  storageAvailable = saveProfile(storage, profile);
   $('#save-notice').hidden = storageAvailable;
 }
 
@@ -182,12 +196,13 @@ function renderGuide() {
     $('#guide-panel').dataset.mood = message.mood;
     if (!reduceMotion.matches) $('#guide-portrait').animate([{ transform: 'translateY(5px) rotate(-3deg)' }, { transform: 'translateY(0) rotate(0)' }], { duration: 320, easing: 'ease-out' });
   }
-  for (const action of ['hit', 'stand', 'pocket']) $(`#${action}-button`).classList.toggle('guide-suggested', state?.phase === 'playing' && message.emphasis === action);
+  for (const action of ['hit', 'stand', 'pocket', 'toss']) $(`#${action}-button`).classList.toggle('guide-suggested', state?.phase === 'playing' && message.emphasis === action);
 }
 
 function showDialog(kind, html) {
   dialogKind = kind;
-  $('#dialog-content').innerHTML = `<div class="dialog-toolbar"><span>Earned reputation stays with you.</span><button class="button button-escape" data-action="quit" title="End this run and return to the main menu">Quit game</button></div>${html}`;
+  const saved = state && !['won', 'lost'].includes(state.phase);
+  $('#dialog-content').innerHTML = `<div class="dialog-toolbar"><span>${saved ? 'Your run is saved as you go.' : 'Earned reputation stays with you.'}</span><button class="button button-escape" data-action="quit" title="Return to the main menu">${saved ? 'Save & quit' : 'Quit game'}</button></div>${html}`;
   if (!dialog.open) dialog.showModal();
   const first = dialog.querySelector('[autofocus]') || dialog.querySelector('.modal-body button');
   first?.focus({ preventScroll: true });
@@ -201,6 +216,7 @@ function closeDialog() {
 
 async function quitGame() {
   closeDialog();
+  const saved = loadRun(storage);
   state = null;
   selectedId = null;
   recentPromotion = null;
@@ -210,21 +226,25 @@ async function quitGame() {
   // Stop playback without changing the player's saved sound preference.
   soundEnabled = await soundEngine.setEnabled(false);
   renderSoundButton();
-  $('#main-menu').innerHTML = `<div class="camp-art railroad-illustration"><span>THE FRONTIER CAN WAIT</span><strong>Back at camp.</strong></div><div class="modal-body welcome-body"><h1 id="menu-title" tabindex="-1">Thanks for riding, partner.</h1>${guideMarkup({ mood: 'welcome', title: 'We’ll ride again another day.', text: 'Your game has ended. Your earned reputation and unlocked gear stay with you.', hint: 'You can close this tab, or start a fresh run whenever you’re ready.' })}${profileSummary()}<button class="button button-primary wide" data-action="welcome">Play again ${icon('arrow', 20)}</button></div>`;
+  $('#main-menu').innerHTML = `<div class="camp-art railroad-illustration"><span>THE FRONTIER CAN WAIT</span><strong>Back at camp.</strong></div><div class="modal-body welcome-body"><h1 id="menu-title" tabindex="-1">Thanks for riding, partner.</h1>${guideMarkup({ mood: 'welcome', title: 'We’ll ride again another day.', text: saved ? `I’ll hold your seat on ${TRAINS[saved.state.trainIndex].name}. Your haul and gear are safe with me.` : 'Your earned reputation and unlocked gear stay with you.', hint: saved ? 'You can close this tab and pick up right where you left off.' : 'You can close this tab, or start a fresh run whenever you’re ready.' })}${profileSummary()}<button class="button button-primary wide" data-action="welcome">${saved ? 'Back to the trail' : 'Play again'} ${icon('arrow', 20)}</button></div>`;
   render();
   window.scrollTo({ top: 0 });
   $('#menu-title').focus({ preventScroll: true });
-  announce('Game ended. Your earned reputation and unlocks are kept. Main menu.');
+  announce(`${saved ? 'Run saved.' : 'Game ended.'} Your earned reputation and unlocks are kept. Main menu.`);
 }
 
 function showWelcome() {
-  showDialog('welcome', `<div class="welcome-art railroad-illustration"><span>THREE TRAINS BETWEEN YOU & FREEDOM</span></div><div class="modal-body welcome-body"><span class="eyebrow">BLACKJACK WITH A GETAWAY PLAN</span><h2 id="dialog-title">Howdy, partner.</h2>${guideMarkup({ mood: 'welcome', title: 'I’m Dusty. I’ll show you the ropes.', text: `Collect loot without going over 21. Take ${money(TRAINS[0].target)} from the first train’s three hands to reach the next stop. Anything extra rides with you.`, hint: 'The card number adds to your hand. The dollar amount is its loot.' })}<div class="welcome-rules"><span><b>01</b> <strong>Draw a card</strong> for more loot and a bigger hand.</span><span><b>02</b> <strong>Cash out</strong> before your hand goes over 21.</span><span><b>03</b> <strong>Pocket one card</strong> to lock in its cash at the current multiplier, even in a bust.</span></div>${profile.reputation ? profileSummary() : ''}<label class="sound-choice"><input type="checkbox" id="welcome-sound" ${profile.sound ? 'checked' : ''}> Sound effects & quiet train ambience</label><button class="button button-primary wide" data-action="start" autofocus>Let’s ride ${icon('arrow', 20)}</button><p class="modal-fine">5–10 minutes per run. Earn reputation and unlock gear. No real money.</p></div>`);
+  const saved = loadRun(storage)?.state;
+  const today = dayStamp(new Date());
+  const best = profile.daily.day === today ? `Your best today: ${money(profile.daily.best)}` : 'One deal, the same for everybody. All gear in play.';
+  const buttons = `${saved ? `<button class="button button-primary wide" data-action="continue" autofocus><span class="action-copy"><strong>Continue your run</strong><small>${TRAINS[saved.trainIndex].name} · ${money(saved.trainLoot)} of ${money(TRAINS[saved.trainIndex].target)}</small></span>${icon('arrow', 20)}</button>` : ''}<div class="welcome-buttons"><button class="button ${saved ? 'button-escape' : 'button-primary'}" data-action="start" ${saved ? '' : 'autofocus'}><span class="action-copy"><strong>${saved ? 'Start a fresh run' : 'Let’s ride'}</strong><small>${linkedSeed === null ? 'A new deal every time' : `Seed ${linkedSeed} from your link`}</small></span>${icon('arrow', 20)}</button><button class="button button-escape" data-action="daily"><span class="action-copy"><strong>Today’s Train</strong><small>${best}</small></span>${icon('star', 19)}</button></div>`;
+  showDialog('welcome', `<div class="welcome-art railroad-illustration"><span>THREE TRAINS BETWEEN YOU & FREEDOM</span></div><div class="modal-body welcome-body"><span class="eyebrow">BLACKJACK WITH A GETAWAY PLAN</span><h2 id="dialog-title">Howdy, partner.</h2>${guideMarkup({ mood: 'welcome', title: 'I’m Dusty. I’ll show you the ropes.', text: `Collect loot without going over 21. Take ${money(TRAINS[0].target)} from the first train’s three hands to reach the next stop. Anything extra rides with you.`, hint: 'The card number adds to your hand. The dollar amount is its loot.' })}${saved ? '' : `<div class="welcome-rules"><span><b>01</b> <strong>Draw a card</strong> for more loot and a bigger hand.</span><span><b>02</b> <strong>Cash out</strong> before your hand goes over 21.</span><span><b>03</b> <strong>Pocket one card</strong> to lock in its cash, even in a bust.</span><span><b>04</b> <strong>Choose your next carriage</strong>, and know when to stop.</span></div>`}${profile.reputation ? profileSummary() : ''}<label class="sound-choice"><input type="checkbox" id="welcome-sound" ${profile.sound ? 'checked' : ''}> Sound effects & quiet train ambience</label>${buttons}<p class="modal-fine">5–10 minutes per run. Earn reputation and unlock gear. No real money.</p></div>`);
 }
 
 function showCamp() {
   const train = TRAINS[state.trainIndex];
   const job = SIDE_JOBS.find((item) => item.id === state.sideJobId);
-  showDialog('camp', `<div class="camp-art railroad-illustration"><span>TRAIN ${state.trainIndex + 1} OF 3</span><strong>${train.name}</strong></div><div class="modal-body"><span class="eyebrow">${state.trainIndex === 0 ? 'BEFORE YOU BOARD' : `TRAIN CLEARED · +8 REPUTATION${state.carriedIn ? ` · ${money(state.carriedIn)} RIDES WITH YOU` : ''}`}</span><h2 id="dialog-title">Pick your free gear.</h2>${guideMarkup(getTrainBriefing(state.trainIndex, state.carriedIn))}${promotionBanner()}<div class="gear-choices">${state.offers.map((id) => {
+  showDialog('camp', `<div class="camp-art railroad-illustration"><span>TRAIN ${state.trainIndex + 1} OF 3</span><strong>${train.name}</strong></div><div class="modal-body"><span class="eyebrow">${state.trainIndex === 0 ? 'BEFORE YOU BOARD' : `TRAIN CLEARED · +8 REPUTATION${state.carriedIn > 0 ? ` · ${money(state.carriedIn)} RIDES WITH YOU` : state.carriedIn < 0 ? ` · ${money(-state.carriedIn)} IN THE HOLE` : ''}`}</span><h2 id="dialog-title">Pick your free gear.</h2>${guideMarkup(getTrainBriefing(state.trainIndex, state.carriedIn))}${promotionBanner()}<div class="gear-choices">${state.offers.map((id) => {
     const gear = EQUIPMENT.find((item) => item.id === id);
     return `<button class="gear-choice" data-action="equip" data-id="${id}"><span class="gear-choice-icon">${icon(gear.icon, 30)}</span><span class="eyebrow">${gear.label}</span><strong>${gear.name}</strong><span>${gear.description}</span><span class="choose-label">TAKE IT ${icon('arrow', 15)}</span></button>`;
   }).join('')}</div><div class="next-job"><span>${icon('star', 29)}</span><div><strong>Optional side job · ${job.name} · +${job.reward} REP</strong><p>${job.description}</p></div></div><p class="modal-fine">Pick one item to board. Equipment works automatically and stays for this run.</p></div>`);
@@ -232,7 +252,22 @@ function showCamp() {
 
 function showEnd() {
   const won = state.phase === 'won';
-  showDialog('end', `<div class="end-art ${won ? 'end-win' : ''}"><div class="dusty-portrait mood-${won ? 'cheer' : 'concern'}" aria-hidden="true"></div><span>${won ? 'THE FRONTIER IS YOURS' : 'END OF THE LINE'}</span></div><div class="modal-body welcome-body"><span class="eyebrow">${won ? 'THREE TRAINS. ONE VERY GOOD STORY.' : TRAINS[state.trainIndex].name.toUpperCase()}</span><h2 id="dialog-title">${won ? 'Gone with the gold.' : 'The trail ends here.'}</h2><p class="dusty-quote">“${getGuideMessage(state).text}” <span>— Dusty</span></p><div class="end-score"><span>TOTAL TAKE</span><strong>${money(state.totalLoot)}</strong><small>${state.history.filter((item) => !item.busted).length} clean escapes · ${state.history.filter((item) => item.perfect).length} perfect getaways</small><b class="earned-rep">+${state.reputationEarned} REPUTATION THIS RUN</b><small>Best take ${money(profile.bestTake)} · ${profile.wins} successful ${profile.wins === 1 ? 'run' : 'runs'}</small></div>${promotionBanner()}${profileSummary()}<button class="button button-primary wide" data-action="new-run">Ride again ${icon('arrow', 18)}</button><button class="text-button replay-button" data-action="replay">Replay this seed with current unlocks</button></div>`);
+  const { escapes, perfects, vaults } = runStats(state);
+  const daily = Boolean(state.daily);
+  showDialog('end', `<div class="modal-body end-body"><div class="poster ${won ? 'poster-won' : ''}"><span class="poster-wanted">WANTED</span><span class="poster-crime">FOR ROBBING ${state.history.length} CARRIAGES OF THE BORDERLAND RAILROAD</span><div class="poster-frame"><div class="dusty-portrait mood-${won ? 'cheer' : 'concern'}" aria-hidden="true"></div></div><small>LAST SEEN WITH A COYOTE</small><h2 id="dialog-title">${outlawName(state)}</h2><ul class="poster-deeds">${deeds(state).map((deed) => `<li>${deed}</li>`).join('')}</ul><div class="poster-marks">${trainMarks(state).map((train) => `<span><b aria-hidden="true">${train.marks}</b>${train.name}</span>`).join('')}</div><span class="poster-reward">REWARD</span><strong class="poster-bounty">${money(state.totalLoot)}</strong><small>${won ? 'ESCAPED WEST · WHEREABOUTS UNKNOWN' : `CORNERED ON ${TRAINS[state.trainIndex].name.toUpperCase()}`}</small></div><button class="button button-primary wide" data-action="new-run" autofocus>Ride again ${icon('arrow', 18)}</button><div class="end-links"><button class="text-button" data-action="share">Copy your poster</button><button class="text-button" data-action="replay">${daily ? 'Retry today’s train' : 'Replay this seed'}</button>${daily ? '' : '<button class="text-button" data-action="daily">Ride Today’s Train</button>'}</div><p class="dusty-quote">“${getGuideMessage(state).text}” <span>— Dusty</span></p><div class="end-score"><small>${escapes} clean ${escapes === 1 ? 'escape' : 'escapes'} · ${perfects} perfect · ${vaults} ${vaults === 1 ? 'vault' : 'vaults'} cracked</small><b class="earned-rep">+${state.reputationEarned} REPUTATION THIS RUN</b><small>${daily ? `Today’s best ${money(profile.daily.best)} · ` : ''}Best take ${money(profile.bestTake)} · ${profile.wins} successful ${profile.wins === 1 ? 'run' : 'runs'}</small></div>${promotionBanner()}${profileSummary()}</div>`);
+}
+
+async function sharePoster(button) {
+  const link = new URL(window.location.pathname, window.location.origin);
+  if (!state.daily) link.searchParams.set('seed', state.seed);
+  try {
+    await navigator.clipboard.writeText(shareText(state, link.href));
+    button.textContent = 'Copied. Go brag.';
+    announce('Wanted poster copied to the clipboard.');
+  } catch {
+    button.textContent = 'Couldn’t reach the clipboard';
+    announce('The poster could not be copied in this browser.');
+  }
 }
 
 function reconcileDialog() {
@@ -246,21 +281,24 @@ function render() {
   $('.game-layout').hidden = atMainMenu;
   $('#rail-route').hidden = atMainMenu;
   const focusedCard = document.activeElement?.closest('#hand-access [data-id]')?.dataset.id;
+  const focusedPanel = document.activeElement?.closest('#action-panel, #result-panel')?.id;
   const train = TRAINS[state?.trainIndex || 0];
   const total = state ? handTotal(state.hand) : 0;
   const playing = state?.phase === 'playing';
-  const score = state ? payout(state) : { amount: 0, base: 0, escape: 1, gearMultiplier: 1 };
+  const score = state ? payout(state) : { amount: 0, base: 0, escape: 1, gearMultiplier: 1, carMultiplier: 1, bounty: 0 };
+  const car = carOf(state);
+  const next = state && knownNext(state);
   $('#rail-route').innerHTML = TRAINS.map((stop, index) => {
     const complete = state?.phase === 'won' || index < (state?.trainIndex || 0);
     const current = index === (state?.trainIndex || 0) && !complete;
     return `<div class="rail-stop ${current ? 'current' : ''} ${complete ? 'complete' : ''}" ${current ? 'aria-current="step"' : ''}><span class="stop-number">${complete ? '✓' : `0${index + 1}`}</span><div><strong>${stop.name.replace('The ', '')}</strong><span>${complete ? 'CLEARED' : `${money(stop.target)} TO RIDE ON`}</span></div></div>`;
   }).join('');
-  const { rank, next, fraction } = rankProgress(profile);
+  const { rank, next: nextRank, fraction } = rankProgress(profile);
   $('#rank-level').textContent = `LV. ${rank.level}`;
   $('#rank-name').textContent = rank.name;
   $('#reputation-fill').style.width = `${fraction * 100}%`;
-  $('#rank-progress').textContent = next ? `${profile.reputation} / ${next.reputation} REP` : `${profile.reputation} REP · LEGEND`;
-  $('#rank-unlock').textContent = next ? `Next: ${next.gear ? EQUIPMENT.find((item) => item.id === next.gear).name : 'Golden table'}` : 'The frontier knows your name.';
+  $('#rank-progress').textContent = nextRank ? `${profile.reputation} / ${nextRank.reputation} REP` : `${profile.reputation} REP · LEGEND`;
+  $('#rank-unlock').textContent = nextRank ? `Next: ${nextRank.gear ? EQUIPMENT.find((item) => item.id === nextRank.gear).name : 'Golden table'}` : 'The frontier knows your name.';
   $('#mini-rank').textContent = `LV. ${rank.level} · ${rank.name} · ${profile.reputation} REP`;
   $('.page-shell').classList.toggle('legend-rank', rank.level === 4);
   $('#save-notice').hidden = storageAvailable;
@@ -278,12 +316,17 @@ function render() {
   $('#train-loot').innerHTML = `${money(state?.trainLoot || 0)}<span> / ${money(train.target)}</span>`;
   const progress = $('#target-progress');
   progress.setAttribute('aria-valuemax', train.target);
-  progress.setAttribute('aria-valuenow', Math.min(state?.trainLoot || 0, train.target));
-  progress.querySelector('span').style.width = `${Math.min(100, ((state?.trainLoot || 0) / train.target) * 100)}%`;
-  $('#target-note').textContent = (state?.trainLoot || 0) >= train.target ? state.carriageIndex === 2 ? 'Target cleared. Finish the job to collect your reward.' : state.sideJobComplete ? 'Both goals met. Leave after this hand, or stay for more.' : 'Target cleared. Finish the side job to leave early, or play the remaining carriages.' : `${money(Math.max(0, train.target - (state?.trainLoot || 0)))} to make the target.${state?.carriedIn ? ` Includes ${money(state.carriedIn)} carried over.` : ''}`;
-  $('#carriages').innerHTML = [0, 1, 2].map((i) => {
+  progress.setAttribute('aria-valuenow', Math.max(0, Math.min(state?.trainLoot || 0, train.target)));
+  progress.querySelector('span').style.width = `${Math.max(0, Math.min(100, ((state?.trainLoot || 0) / train.target) * 100))}%`;
+  $('#target-note').textContent = state?.vault ? state.result?.cracked ? 'Vault cracked. Ride on with the lot.' : state.result ? 'The vault kept your stake. The train still counts.' : `${money(state.stake)} of this haul is at stake.`
+    : (state?.trainLoot || 0) >= train.target ? state.carriageIndex === 2 ? 'Target cleared. Finish the job to collect your reward.' : state.sideJobComplete ? 'Both goals met. Leave after this hand, or stay for more.' : 'Target cleared. Finish the side job to leave early, or play the remaining carriages.' : `${money(Math.max(0, train.target - (state?.trainLoot || 0)))} to make the target.${state?.carriedIn > 0 ? ` Includes ${money(state.carriedIn)} carried over.` : state?.carriedIn < 0 ? ` You started ${money(-state.carriedIn)} in the hole.` : ''}`;
+  const stops = [0, 1, 2, ...(state?.vault ? [3] : [])];
+  $('#carriages').innerHTML = stops.map((i) => {
     const record = state?.history.find((item) => item.trainIndex === state.trainIndex && item.carriageIndex === i);
-    return `<div class="carriage-stop ${i === (state?.carriageIndex || 0) ? 'current' : ''} ${record ? 'completed' : ''}"><span>${record ? (record.busted ? '×' : '✓') : icon('train', 18)}</span><small>${record ? money(record.total) : `CAR ${i + 1}`}</small></div>`;
+    const current = i === (state?.carriageIndex || 0);
+    const kind = record ? CARS.find((item) => item.id === record.carId) : current ? car : null;
+    const failed = record && (record.busted || record.forfeited);
+    return `<div class="carriage-stop ${current ? 'current' : ''} ${record ? 'completed' : ''} ${failed ? 'failed' : ''}" title="${kind ? kind.name : `Carriage ${i + 1}`}"><span>${icon(kind?.icon ?? 'train', 19)}</span><small>${record ? record.forfeited ? money(-record.forfeited) : money(record.total) : `CAR ${i + 1}`}</small></div>`;
   }).join('');
   $('#kit-count').textContent = `${state?.gear.length || 0} / 3`;
   $('#equipment-list').innerHTML = [0, 1, 2].map((i) => {
@@ -292,67 +335,158 @@ function render() {
       : `<div class="kit-empty"><span>+</span><span>${i === 0 ? 'Your first edge awaits' : `Unlock after train ${i}`}</span></div>`;
   }).join('');
   $('#shoe-count').textContent = `${state?.deck.length ?? 52} cards in the shoe`;
-  $('#carriage-label').textContent = `HAND ${(state?.carriageIndex || 0) + 1} OF 3 · TRAIN ${(state?.trainIndex || 0) + 1} OF 3`;
-  $('#carriage-title').textContent = state?.result?.busted ? 'The guards caught on.' : total === 21 ? 'The perfect moment.' : ['A promising start.', 'Still feeling lucky?', 'One last score.'][state?.carriageIndex || 0];
+  $('#carriage-label').textContent = state?.vault ? `ONE MORE CAR · TRAIN ${state.trainIndex + 1} OF 3` : `HAND ${(state?.carriageIndex || 0) + 1} OF 3 · TRAIN ${(state?.trainIndex || 0) + 1} OF 3`;
+  $('#carriage-title').textContent = car.name;
+  $('#car-twist').innerHTML = `${icon(car.icon, 15)}<span>${state?.vault ? `Escape at ${VAULT.minimum}–21 for ×${VAULT.multiplier}, or lose your ${money(state.stake)} stake` : car.short}</span>`;
+  $('.play-area').dataset.car = car.id;
   $('#rule-tag').textContent = `★ ${train.rule.toUpperCase()}`;
   $('#rule-tag').title = train.description;
-  $('#mobile-target').textContent = `Train haul ${money(state?.trainLoot || 0)} / ${money(train.target)} · ${train.name}`;
+  $('#mobile-target').textContent = `Train haul ${money(state?.trainLoot || 0)} / ${money(train.target)} · ${train.name}${state?.vault && !state.result ? ` · ${money(state.stake)} at stake` : ''}`;
   $('#alarm-value').textContent = state?.hand.length ? total : '—';
   $('#alarm-value').classList.toggle('danger', total > 21);
-  $('#alarm-fill').style.width = `${Math.min(100, total / 21 * 100)}%`;
-  $('#alarm-fill').style.backgroundColor = total > 21 ? '#b84732' : total >= 18 ? '#b47e35' : '#5f7757';
-  $('#risk-label').textContent = playing ? `${Math.round(bustRisk(state) * 100)}% BUST RISK` : state?.result?.busted ? 'BUSTED' : state?.result ? 'MADE IT OUT' : 'WAITING TO BOARD';
+  $('#risk-label').textContent = playing ? next ? `NEXT: ${cardLabel(next)}` : `${Math.round(bustRisk(state) * 100)}% BUST RISK` : state?.result?.busted ? 'BUSTED' : state?.result ? 'MADE IT OUT' : 'WAITING TO BOARD';
   showMoney($('#escape-value'), state?.result?.loose ?? score.amount);
-  $('#escape-math').textContent = `${money(score.base)} × ${Number((score.escape * score.gearMultiplier).toFixed(3))}`;
+  $('#escape-math').textContent = `${money(score.base)} ${times(score.escape * score.gearMultiplier * score.carMultiplier)}${score.bounty ? ` + ${money(score.bounty)}` : ''}`;
+  $('#secured-note').textContent = state?.carId === 'powder' && playing ? 'A bust in here burns it.' : 'Yours, even if you bust.';
+  $('.table-ledger').hidden = state?.phase === 'result';
+  $('#ladder').hidden = !playing;
+  if (playing) {
+    const rungs = getawayLadder(state);
+    const share = (rung) => (next ? (rung.chance ? 'NEXT' : '·') : rung.chance ? `${Math.max(1, Math.round(rung.chance * 100))}%` : '·');
+    $('#ladder').setAttribute('aria-label', `Getaway multipliers and the odds of the next card landing there. ${rungs.map((rung) => `${rung.label}: ${rung.id === 'bust' ? 'bust' : times(rung.multiplier)}, ${Math.round(rung.chance * 100)} percent`).join('. ')}.`);
+    $('#ladder').innerHTML = rungs.map((rung) => `<div class="rung rung-${rung.id} ${rung.current ? 'current' : ''}" style="--chance:${rung.chance}" aria-hidden="true"><span>${rung.label}</span><strong>${rung.id === 'bust' ? 'BUST' : rung.multiplier ? times(rung.multiplier) : 'SEALED'}</strong><small>${share(rung)}</small></div>`).join('');
+  }
   showMoney($('#secured-value'), state?.secured || 0);
   const bonuses = score.bonuses || [];
   $('#bonus-strip').hidden = !bonuses.length || !state?.hand.length;
-  $('#bonus-strip').innerHTML = bonuses.map((bonus) => `<span class="bonus-badge ${bonus.id === 'federal-escort' ? 'penalty' : ''}">${bonus.label}<b>${bonus.detail}</b></span>`).join('');
+  $('#bonus-strip').innerHTML = bonuses.map((bonus) => `<span class="bonus-badge ${['federal-escort', 'vault-sealed', 'sleeper'].includes(bonus.id) ? 'penalty' : ''}">${bonus.label}<b>${bonus.detail}</b></span>`).join('');
   $('#hit-button').disabled = !playing;
   $('#stand-button').disabled = !playing;
-  $('#draw-detail').textContent = playing ? `${Math.round(bustRisk(state) * 100)}% chance to bust` : 'More loot. More risk.';
-  $('#cashout-label').textContent = playing ? `Cash out ${money(score.amount)}` : 'Cash out';
+  $('#draw-detail').textContent = !playing ? 'More loot. More risk.' : next ? `${cardLabel(next)} is next: ${handTotal([...state.hand, next])}` : `${Math.round(bustRisk(state) * 100)}% chance to bust`;
+  const sealed = playing && state.vault && total < VAULT.minimum;
+  $('#cashout-label').textContent = !playing ? 'Cash out' : sealed ? 'Walk away' : `Cash out ${money(score.amount)}`;
+  $('#cashout-detail').textContent = sealed ? `Forfeits your ${money(state.stake)} stake` : 'End this hand safely';
   const selected = state?.hand.find((card) => card.id === selectedId);
   const locked = selected && pocketValue(state, selected.id);
-  $('#pocket-button').disabled = !playing || Boolean(state.pocketedId) || !selected;
+  const canPocket = playing && !state.pocketedId;
+  const canToss = playing && state.tossesLeft > 0 && state.hand.length > 1;
+  const lighter = selected && canToss ? toss(state, selected.id) : null;
+  $('#pocket-button').disabled = !canPocket || !selected;
   $('#pocket-label').textContent = state?.pocketedId ? 'Pocket used' : selected ? `Pocket ${money(locked.amount)}` : 'Pocket a card';
-  $('#pocket-detail').textContent = state?.pocketedId ? `Locked at ${times(state.pocketMultiplier)}` : selected ? `Locks ${times(locked.multiplier)} · safe if you bust` : 'Tap a card first';
-  $('#action-hint').textContent = state?.pocketedId ? `${money(state.secured)} is safe, locked at ${times(state.pocketMultiplier)}.${state.boostNext ? ' Fast Hands: your next find is worth double.' : ''} The card still counts toward 21.` : selected ? `Keep ${money(locked.amount)} now ($${selected.loot} × ${times(locked.multiplier).slice(1)} locked). Cash-out payout: ${money(score.amount)} → ${money(payout(pocket(state, selectedId)).amount)}. Hand total stays ${total}.` : 'Tap a card to preview pocketing it. Pocketing locks in the current getaway multiplier on that card; the card still counts toward 21.';
+  $('#pocket-detail').textContent = state?.pocketedId ? `Locked at ${times(state.pocketMultiplier)}` : selected ? `Locks ${times(locked.multiplier)} · ${state.carId === 'powder' ? 'burns in a bust' : 'safe if you bust'}` : 'Select a card first';
+  $('#toss-button').disabled = !lighter;
+  $('#toss-label').textContent = state && !state.tossesLeft ? 'Throw used' : lighter ? `Toss the ${cardLabel(selected)}` : 'Toss a card';
+  $('#toss-detail').textContent = state && !state.tossesLeft ? 'One per train' : lighter ? `Hand drops ${total} → ${handTotal(lighter.hand)}` : 'Out the window';
+  $('#action-hint').textContent = !playing ? '' : selected
+    ? [canPocket && `Pocketing changes your cash-out from ${money(score.amount)} to ${money(payout(pocket(state, selectedId)).amount)}.`, lighter && `Tossing changes it to ${money(payout(lighter).amount)}.`].filter(Boolean).join(' ')
+    : canPocket && canToss ? 'Tap a card, or drag it up: left to pocket it, right to toss it.'
+      : canPocket ? 'Tap a card, or drag it up to pocket it.'
+        : canToss ? `${money(state.secured)} pocketed. You can still throw one loose card out the window.` : 'Draw, or cash out.';
   $('#action-panel').hidden = state?.phase === 'result';
   const resultPanel = $('#result-panel');
   resultPanel.hidden = state?.phase !== 'result';
   if (state?.result) {
-    const result = state.result;
-    resultPanel.classList.toggle('busted', result.busted);
-    const canLeave = state.carriageIndex < 2 && state.sideJobComplete && state.trainLoot >= train.target;
-    resultPanel.innerHTML = `<div><span class="eyebrow">${result.busted ? 'FORCED TO FLEE' : result.perfect ? 'A PERFECT GETAWAY' : 'CLEAN GETAWAY'}</span><h3>${result.busted ? `${money(result.secured)} made it out.` : `${money(result.total)} in the saddlebag.`}</h3><p>${result.busted ? 'Loose loot lost. Anything pocketed stays yours.' : `${money(result.loose)} from your escape + ${money(result.secured)} already pocketed.`}</p><span class="result-rep">+${result.reputation} REP${result.sideJobCompleted ? ` · ${job.name} complete!` : ''}</span></div><div class="result-actions"><button class="button ${result.busted ? 'button-escape' : 'button-primary'}" data-action="advance">${state.carriageIndex < 2 ? 'Next carriage' : 'Finish the job'} ${icon('arrow', 18)}</button>${canLeave ? '<button class="text-button" data-action="leave">Both goals met · Leave train now ↗</button>' : ''}</div>`;
+    resultPanel.classList.toggle('busted', state.result.busted || state.result.forfeited > 0);
+    resultPanel.innerHTML = resultMarkup(train, job);
   }
-  $('#hand-access').innerHTML = state?.hand.map((card, index) => `<button data-action="select" data-id="${card.id}" aria-pressed="${selectedId === card.id}" ${!playing || state.pocketedId ? 'disabled' : ''}>Card ${index + 1}: ${card.rank} of ${card.suit}, loot ${money(card.loot)}${state.pocketedId === card.id ? ', pocketed' : ''}</button>`).join('') || '';
+  $('#hand-access').innerHTML = state?.hand.map((card, index) => `<button data-action="select" data-id="${card.id}" aria-pressed="${selectedId === card.id}" ${!canSelect(card.id) ? 'disabled' : ''}>Card ${index + 1}: ${card.rank} of ${card.suit}, loot ${money(card.loot)}${state.pocketedId === card.id ? ', pocketed' : ''}</button>`).join('') || '';
   $('#run-stamp').textContent = state ? `RUN #${state.seed} · TOTAL TAKE ${money(state.totalLoot)}` : 'THREE TRAINS BETWEEN YOU & FREEDOM';
-  $('.table-frame').classList.toggle('many-cards', (state?.hand.length || 0) >= 4);
-  $('.table-frame').classList.toggle('crowded-cards', (state?.hand.length || 0) >= 7);
+  $('.table-frame').classList.toggle('many-cards', (state?.hand.length || 0) + Number(Boolean(next)) >= 4);
+  $('.table-frame').classList.toggle('crowded-cards', (state?.hand.length || 0) + Number(Boolean(next)) >= 7);
   renderGuide();
   scene?.sync(state, selectedId);
   soundEngine.setDanger(playing ? bustRisk(state) : 0);
   soundEngine.setScene(!state ? 'welcome' : ['won', 'lost'].includes(state.phase) ? 'end' : state.phase);
-  if (focusedCard && playing && !state.pocketedId) {
+  // The two panels swap places, so carry keyboard focus across instead of dropping it.
+  if (focusedPanel === 'action-panel' && state?.phase === 'result') resultPanel.focus({ preventScroll: true });
+  if (focusedPanel === 'result-panel' && playing) $('#hit-button').focus({ preventScroll: true });
+  if (focusedCard && playing) {
     [...$('#hand-access').children].find((button) => button.dataset.id === focusedCard)?.focus({ preventScroll: true });
   }
 }
 
-function start(seed) {
+function door({ action, car = '', key, art, eyebrow, name, detail, tone = '' }) {
+  return `<button class="door ${tone}" data-action="${action}" data-car="${car}"><span class="door-icon">${icon(art, 26)}</span><span class="door-copy"><span class="eyebrow">${eyebrow}</span><strong>${name}</strong><span>${detail}</span></span><kbd>${key}</kbd></button>`;
+}
+
+function resultMarkup(train, job) {
+  const { result } = state;
+  const verdict = glimpseVerdict(state);
+  const offer = vaultOffer(state);
+  const cleared = state.vault || state.trainLoot >= train.target;
+  const nextTrain = TRAINS[state.trainIndex + 1];
+  const surplus = state.trainLoot - train.target;
+  const [eyebrow, title, text] = result.cracked ? ['VAULT CRACKED', `${money(result.total)} from the vault.`, `Your ${money(state.stake)} stake comes home too.`]
+    : result.forfeited ? ['VAULT SEALED', `${money(result.forfeited)} stake lost.`, result.secured ? `You still pocketed ${money(result.secured)}.` : 'The train still counts as cleared.']
+      : result.busted ? ['FORCED TO FLEE', result.secured ? `${money(result.secured)} made it out.` : 'Empty-handed.', result.burned ? `The powder took your pocketed ${money(result.burned)}, too.` : result.secured ? 'Loose loot lost. What you pocketed stays yours.' : 'Loose loot lost, and nothing was pocketed.']
+        : [result.perfect ? 'A PERFECT GETAWAY' : 'CLEAN GETAWAY', `${money(result.total)} in the saddlebag.`, `${money(result.loose)} from your escape + ${money(result.secured)} already pocketed.`];
+  const doors = state.carriageIndex < 2 ? state.doors.map((id, index) => {
+    const car = CARS.find((item) => item.id === id);
+    return door({ action: 'advance', car: id, key: index + 1, art: car.icon, eyebrow: car.label, name: car.name, detail: car.short, tone: `door-${id}` });
+  }) : [
+    door({ action: 'advance', key: 1, art: 'arrow', eyebrow: cleared ? 'TAKE THE MONEY' : 'END OF THE LINE',
+      name: !cleared ? 'Finish the job' : nextTrain ? `Ride on to ${nextTrain.name.replace('The ', 'the ')}` : 'Ride west with it all',
+      detail: !cleared ? `${money(-surplus)} short of the target` : !nextTrain ? `${money(state.totalLoot)} total take` : surplus < 0 ? `You board ${money(-surplus)} in the hole` : `${money(surplus)} rides with you` }),
+    ...(offer ? [door({ action: 'vault', key: 2, art: 'safe', eyebrow: `STAKE ${money(offer.stake)}`, name: 'One more car…', detail: `The Vault. Escape at ${VAULT.minimum}–21 for ×${VAULT.multiplier}. Miss, and the stake is gone.`, tone: 'door-vault' })] : []),
+  ];
+  const canLeave = state.carriageIndex < 2 && state.sideJobComplete && cleared;
+  return `<div class="result-summary"><div class="result-copy"><span class="eyebrow">${eyebrow}</span><h3>${title}</h3><p>${text}</p><span class="result-rep">+${result.reputation} REP${result.sideJobCompleted ? ` · ${job.name} complete!` : ''}</span></div>${verdict ? `<div class="glimpse ${verdict.missed ? 'missed' : ''}"><span class="mini-card ${['diamonds', 'hearts'].includes(verdict.card.suit) ? 'red' : ''}">${verdict.card.rank}<i>${suitOf(verdict.card).symbol}</i></span><div><span class="eyebrow">THE NEXT CARD WAS</span><p>${verdict.text}${verdict.next ? ` <em>${verdict.next}</em>` : ''}</p></div></div>` : ''}</div><div class="doors-heading"><span class="eyebrow">${state.carriageIndex < 2 ? 'TWO DOORS. PICK ONE.' : offer ? 'YOU HAVE ENOUGH TO GET AWAY…' : 'THE END OF THE TRAIN'}</span>${canLeave ? '<button class="text-button" data-action="leave">Both goals met · Leave train now ↗</button>' : ''}</div><div class="doors">${doors.join('')}</div>`;
+}
+
+function persistRun() {
+  if (['won', 'lost'].includes(state.phase)) clearRun(storage);
+  else saveRun(storage, run);
+}
+
+function start(seed, daily = null) {
   closeDialog();
   atMainMenu = false;
   selectedId = null;
   recentPromotion = null;
   $('#reward-toast').hidden = true;
-  state = createRun(seed, unlockedEquipment(profile));
+  run = newRun(seed, daily ? DAILY_UNLOCKS : unlockedEquipment(profile), daily);
+  state = createRun(run.seed, run.unlocked, { daily });
+  persistRun();
   render();
   reconcileDialog();
 }
 
-function updateState(next, cue) {
+function continueRun() {
+  const saved = loadRun(storage);
+  if (!saved) return showWelcome();
+  closeDialog();
+  atMainMenu = false;
+  selectedId = null;
+  recentPromotion = null;
+  ({ run, state } = saved);
+  render();
+  reconcileDialog();
+  if (state.phase !== 'camp') showTable();
+  announce(`Run resumed. ${getGuideMessage(state).title}`);
+}
+
+// Every move goes through here: the rules decide, the run log remembers, then the table catches up.
+function play(move, options) {
+  const next = applyMove(state, move);
   if (next === state) return;
+  run.moves.push(move);
+  updateState(next, options);
+}
+
+function showTable() {
+  const cramped = window.matchMedia('(min-width: 821px) and (max-height: 680px)').matches;
+  $(cramped ? '.table-frame' : '.play-area').scrollIntoView({ block: 'start' });
+}
+
+function finishReveal() {
+  if (!reveal) return;
+  clearTimeout(reveal.timer);
+  const { present } = reveal;
+  reveal = null;
+  present();
+}
+
+function updateState(next, { cue = null, wait = 0 } = {}) {
   const boarding = next.phase === 'playing' && (state.phase === 'camp' || next.carriageIndex !== state.carriageIndex);
   const rewards = next.rewards.filter((item) => !state.rewards.some((old) => old.id === item.id));
   const amount = rewards.reduce((sum, item) => sum + item.amount, 0);
@@ -362,46 +496,79 @@ function updateState(next, cue) {
   if (amount || ['won', 'lost'].includes(next.phase)) persistProfile();
   if (earned.promotions.length) recentPromotion = earned.promotions.at(-1);
   state = next;
-  if (!state.hand.some((card) => card.id === selectedId) || state.phase !== 'playing' || state.pocketedId) selectedId = null;
-  render();
-  reconcileDialog();
-  if (boarding) {
-    const compactDesktop = window.matchMedia('(min-width: 821px) and (max-height: 850px)').matches;
-    $(compactDesktop ? '.table-frame' : '.play-area').scrollIntoView({ block: 'start' });
-  }
-  const resultCue = state.phase === 'won' ? 'win' : state.phase === 'lost' ? 'lose' : state.phase === 'result' ? (state.result.busted ? 'bust' : state.result.perfect ? 'perfect' : 'escape') : cue;
-  soundEngine.play(earned.promotions.length ? 'levelup' : state.result?.sideJobCompleted && state.phase === 'result' ? 'contract' : resultCue, { value: state.result?.total });
-  if (earned.promotions.length) {
-    rewardToast(`LEVEL UP · ${recentPromotion.name.toUpperCase()}`, recentPromotion.reward);
-    scene?.celebrate('rank', { label: `LEVEL ${recentPromotion.level} · ${recentPromotion.name.toUpperCase()}` });
-  } else if (state.phase === 'result' && state.result.sideJobCompleted) {
-    rewardToast('SIDE JOB COMPLETE · +10 REP', SIDE_JOBS.find((item) => item.id === state.sideJobId).name);
-    scene?.celebrate('contract', { amount: 10, label: 'SIDE JOB COMPLETE' });
-  }
-  const guide = getGuideMessage(state, selectedId);
-  announce(`Dusty: ${guide.title} ${guide.text} ${guide.hint}${amount ? ` ${amount} reputation earned.` : ''}`);
+  persistRun();
+  if (!state.hand.some((card) => card.id === selectedId) || !canSelect(selectedId)) selectedId = null;
+  const present = () => presentState({ boarding, amount, promotions: earned.promotions, cue });
+  if (!wait || !scene || reduceMotion.matches) { present(); return; }
+  // Let the card turn over before the page gives the outcome away. Any key or click skips ahead.
+  scene.sync(state, selectedId, { reveal: wait });
+  reveal = { present, timer: setTimeout(finishReveal, wait) };
 }
 
-function moveOn(transition) {
-  let next = transition(state, unlockedEquipment(profile));
-  // Train-clear reputation may unlock gear for this very camp. Recompute the
-  // pure transition before committing, so no reward or RNG draw is applied twice.
-  if (next.phase === 'camp') {
-    const amount = next.reputationEarned - state.reputationEarned;
-    next = transition(state, unlockedEquipment(earnReputation(profile, amount).profile));
+function presentState({ boarding, amount, promotions, cue }) {
+  if (state.phase === 'result') resultShownAt = performance.now();
+  render();
+  reconcileDialog();
+  if (boarding) showTable();
+  const { result } = state;
+  const resultCue = state.phase === 'won' ? 'win' : state.phase === 'lost' ? 'lose' : state.phase !== 'result' ? cue
+    : result.cracked ? 'vault' : result.busted || result.forfeited ? 'bust' : result.perfect ? 'perfect' : 'escape';
+  const finalCue = promotions.length ? 'levelup' : state.phase === 'result' && result.sideJobCompleted ? 'contract' : resultCue;
+  if (finalCue) soundEngine.play(finalCue, { value: result?.total });
+  if (promotions.length) rewardToast(`LEVEL UP · ${recentPromotion.name.toUpperCase()}`, recentPromotion.reward);
+  else if (state.phase === 'result' && result.sideJobCompleted) {
+    rewardToast('SIDE JOB COMPLETE · +10 REP', SIDE_JOBS.find((item) => item.id === state.sideJobId).name);
   }
-  updateState(next, 'deal');
+  const guide = getGuideMessage(state, selectedId);
+  const verdict = state.phase === 'result' && glimpseVerdict(state);
+  announce(`${boarding ? `${carOf(state).name}. ${carOf(state).short}. ` : ''}Dusty: ${guide.title} ${guide.text} ${guide.hint}${verdict ? ` The next card was ${verdict.card.rank} of ${verdict.card.suit}. ${verdict.text}` : ''}${amount ? ` ${amount} reputation earned.` : ''}`);
+}
+
+function drawCard() {
+  const risk = bustRisk(state);
+  // A card you have already seen needs no suspense; a dangerous one gets a long look.
+  const suspense = risk >= 0.3 && !knownNext(state);
+  const wait = knownNext(state) ? 0 : suspense ? 950 : 300;
+  soundEngine.play('deal');
+  if (suspense && !reduceMotion.matches) soundEngine.play('suspense', { strength: 0.6 + risk * 0.4 });
+  play(['hit'], { wait });
+}
+
+function moveOn(name, carId = null) {
+  if (state.phase !== 'result' || performance.now() - resultShownAt < 350) return;
+  const cue = name === 'leave' ? 'deal' : 'door';
+  if (name === 'vault') return play(['vault'], { cue });
+  let unlocked = state.daily ? DAILY_UNLOCKS : unlockedEquipment(profile);
+  // Train-clear reputation may unlock gear for this very camp. Preview the pure
+  // transition first, so no reward or RNG draw is applied twice.
+  const preview = applyMove(state, [name, unlocked, carId]);
+  if (preview.phase === 'camp' && !state.daily) {
+    unlocked = unlockedEquipment(earnReputation(profile, preview.reputationEarned - state.reputationEarned).profile);
+  }
+  play([name, unlocked, carId], { cue });
+}
+
+function canSelect(id) {
+  if (state?.phase !== 'playing' || !state.hand.some((card) => card.id === id) || id === state.pocketedId) return false;
+  return !state.pocketedId || (state.tossesLeft > 0 && state.hand.length > 1);
 }
 
 function selectCard(id) {
-  if (dialog.open || state?.phase !== 'playing' || state.pocketedId) return;
+  if (reveal) return finishReveal();
+  if (dialog.open || !canSelect(id)) return;
   selectedId = selectedId === id ? null : id;
   render();
-  if (selectedId) announce('Card selected. Press P or choose Pocket to secure it.');
+  if (selectedId) announce(`Card selected. ${state.pocketedId ? '' : 'Press P to pocket it. '}${state.tossesLeft && state.hand.length > 1 ? 'Press T to toss it out the window.' : ''}`);
+}
+
+// Cards dragged up to the window arrive here from the canvas.
+function dropCard(zone, id) {
+  if (reveal || dialog.open || !canSelect(id)) return render();
+  play([zone, id], { cue: zone });
 }
 
 function showRules() {
-  showDialog('rules', `<div class="modal-body"><div class="modal-heading"><span class="eyebrow">DUSTY’S FIELD GUIDE</span><button class="icon-button" data-action="close" aria-label="Close instructions">×</button></div><h2 id="dialog-title">Know when to leave.</h2><div class="how-card"><div class="sample-card"><strong>9 ♦</strong><span>$27 LOOT</span></div><p><b>Two numbers. Two jobs.</b><br>The 9 adds to your hand total. The $27 adds to your loot. Keep your total at 21 or less.</p></div><div class="rules-list"><p><b>Draw a card</b> for more loot. Number cards count as printed, faces as 10, and aces as 1 or 11. Aces adjust automatically. Above 21, you bust and lose loose loot.</p><p><b>Cash out</b> to end the hand and keep the payout shown. The closer you get to 21, the better the multiplier.</p><p><b>Pocket one card</b> by selecting it first. It locks in the getaway multiplier your hand earns right now (at least ×1), and that cash is safe even in a bust. Pocket early for insurance, or wait for a better multiplier and risk losing it. The card still counts toward 21, but no longer earns loose-loot bonuses. The preview shows the tradeoff before you choose.</p><p><b>Clear three trains.</b> Each has three hands and its own cash target. Cash above a target rides with you and counts toward the next one. Choose free gear before boarding; it works automatically and stacks throughout the run. Side jobs earn extra reputation, but are optional.</p></div><div class="multiplier-table"><span>TOTAL</span><span>2–11</span><span>12–15</span><span>16–17</span><span>18–20</span><span>21</span><b>PAYOUT</b><b>×1</b><b>×1.25</b><b>×1.75</b><b>×2.5</b><b>×4</b></div><p class="modal-fine">Gear and the Federal Escort can change these multipliers. The payout preview includes them. Fractional dollars round down. Each train starts a fresh 52-card deck, shared across its three hands.</p><p class="keyboard-guide"><kbd>H</kbd> Draw <kbd>S</kbd> Cash out <kbd>1–9</kbd> Select a card <kbd>P</kbd> Pocket <kbd>Enter</kbd> Next carriage</p><button class="button button-escape wide" data-action="close">Got it. Let’s ride.</button></div>`);
+  showDialog('rules', `<div class="modal-body"><div class="modal-heading"><span class="eyebrow">DUSTY’S FIELD GUIDE</span><button class="icon-button" data-action="close" aria-label="Close instructions">×</button></div><h2 id="dialog-title">Know when to leave.</h2><div class="how-card"><div class="sample-card"><strong>9 ♦</strong><span>$27 LOOT</span></div><p><b>Two numbers. Two jobs.</b><br>The 9 adds to your hand total. The $27 adds to your loot. Keep your total at 21 or less.</p></div><div class="rules-list"><p><b>Draw a card</b> for more loot. Number cards count as printed, faces as 10, and aces as 1 or 11. Aces adjust automatically. Above 21, you bust and lose loose loot.</p><p><b>Cash out</b> to end the hand and keep the payout shown. The closer you get to 21, the better the multiplier.</p><p><b>Pocket one card</b> by selecting it first. It locks in the getaway multiplier your hand earns right now (at least ×1), and that cash is safe even in a bust. Pocket early for insurance, or wait for a better multiplier and risk losing it. The card still counts toward 21, but no longer earns loose-loot bonuses. The preview shows the tradeoff before you choose.</p><p><b>Toss one card per train</b> out the window. Its value and its loot both leave your hand, making room for another draw. Select a card and press Toss, or drag it to the right side of the window. Drag it to the left side to pocket it.</p><p><b>Choose your carriage.</b> After the first hand on each train you pick between two doors, and every carriage bends one rule. When you escape, you also glimpse the card you left behind: it opens the next hand, so choose a door that suits it.</p><p><b>One more car?</b> Clear a train with a clean third escape and you can stake half its haul on the Vault. Escape at 18–21 for double the payout. Bust or leave early, and the stake is gone. The train still counts as cleared, but you may start the next one in the hole.</p><p><b>Clear three trains.</b> Each has three hands and its own cash target. Cash above a target rides with you and counts toward the next one. Choose free gear before boarding; it works automatically and stacks throughout the run. Side jobs earn extra reputation, but are optional.</p></div><div class="multiplier-table"><span>TOTAL</span><span>2–11</span><span>12–15</span><span>16–17</span><span>18–20</span><span>21</span><b>PAYOUT</b><b>×1</b><b>×1.25</b><b>×1.75</b><b>×2.5</b><b>×4</b></div><div class="car-list">${CARS.filter((car) => car.door).map((car) => `<span>${icon(car.icon, 18)}<span><b>${car.name}</b> ${car.short}</span></span>`).join('')}</div><p class="modal-fine">Gear, carriages, and the Federal Escort can change these multipliers. The payout preview includes them. Fractional dollars round down. Each train starts a fresh 52-card deck, shared across its three hands.</p><p class="keyboard-guide"><kbd>H</kbd> Draw <kbd>S</kbd> Cash out <kbd>1–9</kbd> Select a card <kbd>P</kbd> Pocket <kbd>T</kbd> Toss <kbd>1</kbd><kbd>2</kbd> Choose a door</p><button class="button button-escape wide" data-action="close">Got it. Let’s ride.</button></div>`);
 }
 
 function showShoe() {
@@ -412,21 +579,28 @@ function showShoe() {
 
 function showReputation() {
   const current = rankProgress(profile).rank;
-  showDialog('reputation', `<div class="modal-body"><div class="modal-heading"><span class="eyebrow">A NAME THAT TRAVELS</span><button class="icon-button" data-action="close" aria-label="Close reputation">×</button></div><h2 id="dialog-title">From greenhorn to legend.</h2><p>Every carriage builds your reputation, even when the job goes wrong. Your rank and equipment unlocks stay between runs.</p>${profileSummary()}<div class="rank-trail">${RANKS.map((rank) => `<div class="rank-stop ${current.level >= rank.level ? 'unlocked' : ''}"><span class="rank-badge">${current.level >= rank.level ? '★' : rank.level}</span><div><strong>${rank.name} <small>${rank.reputation} REP</small></strong><p>${rank.reward}</p></div></div>`).join('')}</div><div class="rep-guide"><span>Finish a carriage <b>+2</b></span><span>Clean getaway <b>+2</b></span><span>Perfect 21 <b>+3</b></span><span>Side job <b>+10</b></span><span>Clear a train <b>+8</b></span><span>Make it west <b>+12</b></span></div><p class="modal-fine">Rewards add together. New equipment is offered at camp; every run starts with an empty kit. Leave a train early only after its cash target and side job are complete—you skip the remaining carriage rewards and any extra cash they could carry forward. Progress is stored in this browser.</p><button class="button button-escape wide" data-action="close">Back to the trail</button></div>`);
+  showDialog('reputation', `<div class="modal-body"><div class="modal-heading"><span class="eyebrow">A NAME THAT TRAVELS</span><button class="icon-button" data-action="close" aria-label="Close reputation">×</button></div><h2 id="dialog-title">From greenhorn to legend.</h2><p>Every carriage builds your reputation, even when the job goes wrong. Your rank and equipment unlocks stay between runs.</p>${profileSummary()}<div class="rank-trail">${RANKS.map((rank) => `<div class="rank-stop ${current.level >= rank.level ? 'unlocked' : ''}"><span class="rank-badge">${current.level >= rank.level ? '★' : rank.level}</span><div><strong>${rank.name} <small>${rank.reputation} REP</small></strong><p>${rank.reward}</p></div></div>`).join('')}</div><div class="rep-guide"><span>Finish a carriage <b>+2</b></span><span>Clean getaway <b>+2</b></span><span>Perfect 21 <b>+3</b></span><span>Side job <b>+10</b></span><span>Clear a train <b>+8</b></span><span>Crack a vault <b>+8</b></span><span>Make it west <b>+12</b></span></div><p class="modal-fine">Rewards add together. New equipment is offered at camp; every run starts with an empty kit. Leave a train early only after its cash target and side job are complete—you skip the remaining carriage rewards and any extra cash they could carry forward. Progress is stored in this browser.</p><button class="button button-escape wide" data-action="close">Back to the trail</button></div>`);
 }
 
+const TABLE_MOVES = new Set(['hit', 'stand', 'pocket', 'toss', 'select', 'advance', 'vault', 'leave']);
+
 async function action(name, element) {
+  // The first press during a slow reveal only turns the card over.
+  if (reveal) { finishReveal(); if (TABLE_MOVES.has(name)) return; }
   if (name === 'quit') return quitGame();
   if (name === 'welcome') return showWelcome();
-  if (name === 'start') {
-    const enabled = $('#welcome-sound').checked;
-    await enableSound(enabled);
+  if (['start', 'continue', 'daily'].includes(name)) {
+    const choice = $('#welcome-sound');
+    if (choice) await enableSound(choice.checked);
     if (!dialog.open || !element.isConnected) return;
+    if (name === 'continue') return continueRun();
+    if (name === 'daily') { const day = dayStamp(new Date()); return start(dailySeed(day), day); }
     return start(linkedSeed ?? randomSeed());
   }
+  if (name === 'share') return sharePoster(element);
   if (name === 'new-run') return start(randomSeed());
-  if (name === 'replay') return start(state.seed);
-  if (name === 'equip') { const next = chooseEquipment(state, element.dataset.id); recentPromotion = null; closeDialog(); return updateState(next, 'equip'); }
+  if (name === 'replay') return start(state.seed, state.daily);
+  if (name === 'equip') { recentPromotion = null; closeDialog(); return play(['equip', element.dataset.id], { cue: 'equip' }); }
   if (name === 'close') { closeDialog(); return reconcileDialog(); }
   if (name === 'rules') return showRules();
   if (name === 'shoe') return showShoe();
@@ -443,11 +617,10 @@ async function action(name, element) {
   if (dialog.open) return;
   if (name === 'select') return selectCard(element.dataset.id);
   if (!state) return;
-  if (name === 'hit') return updateState(hit(state), 'deal');
-  if (name === 'stand') return updateState(stand(state), 'escape');
-  if (name === 'pocket' && selectedId) return updateState(pocket(state, selectedId), 'pocket');
-  if (name === 'advance') return moveOn(advance);
-  if (name === 'leave') return moveOn(leaveTrain);
+  if (name === 'hit' && state.phase === 'playing') return drawCard();
+  if (name === 'stand') return play(['stand']);
+  if (['pocket', 'toss'].includes(name) && selectedId) return play([name, selectedId], { cue: name });
+  if (['advance', 'vault', 'leave'].includes(name)) return moveOn(name, element?.dataset.car);
 }
 
 document.addEventListener('click', (event) => {
@@ -458,10 +631,13 @@ document.addEventListener('click', (event) => {
 document.addEventListener('keydown', (event) => {
   if (dialog.open || event.repeat || event.ctrlKey || event.metaKey || event.altKey || /INPUT|TEXTAREA|SELECT/.test(event.target.tagName)) return;
   const key = event.key.toLowerCase();
-  if (/^[1-9]$/.test(key) && state?.hand[Number(key) - 1]) { event.preventDefault(); selectCard(state.hand[Number(key) - 1].id); }
-  const commands = { h: 'hit', s: 'stand', p: 'pocket' };
+  const doors = state?.phase === 'result' && !reveal ? [...$('#result-panel').querySelectorAll('.door')] : [];
+  if (doors[Number(key) - 1]) { event.preventDefault(); doors[Number(key) - 1].click(); return; }
+  if (/^[1-9]$/.test(key) && state?.phase === 'playing' && state.hand[Number(key) - 1]) { event.preventDefault(); selectCard(state.hand[Number(key) - 1].id); }
+  const commands = { h: 'hit', s: 'stand', p: 'pocket', t: 'toss' };
   if (commands[key]) { event.preventDefault(); action(commands[key]); }
-  if (key === 'enter' && state?.phase === 'result' && event.target.tagName !== 'BUTTON') { event.preventDefault(); action('advance'); }
+  // Enter goes to the choice, and a second Enter takes it. A door is never opened by accident.
+  if (key === 'enter' && doors.length && event.target.tagName !== 'BUTTON') { event.preventDefault(); doors[0].focus(); }
 });
 
 dialog.addEventListener('cancel', (event) => {
@@ -469,7 +645,7 @@ dialog.addEventListener('cancel', (event) => {
   if (['rules', 'shoe', 'restart', 'reputation'].includes(dialogKind)) { closeDialog(); reconcileDialog(); }
 });
 
-mountGame(selectCard, (readyScene) => {
+mountGame(selectCard, dropCard, (readyScene) => {
   scene = readyScene;
   $('#game-table canvas')?.setAttribute('aria-hidden', 'true');
   render();

@@ -84,11 +84,11 @@ test('pocketed cash and pending Fast Hands remain distinct from the cash-out pay
   state = pocket(state, state.hand[0].id);
   let guide = getGuideMessage(state);
   assert.match(guide.text, /\$12 is locked in at ×1 and stays yours even if you bust/);
-  assert.match(guide.text, /next drawn card earns double loose loot/);
+  assert.match(guide.text, /next drawn card earns ×3 loose loot/);
   assert.equal(guide.emphasis, 'hit');
   state = drawNext(state, '4', 'diamonds');
   guide = getGuideMessage(state);
-  assert.doesNotMatch(guide.text, /next drawn card earns double/);
+  assert.doesNotMatch(guide.text, /next drawn card earns ×3/);
   assert.match(guide.text, /pocketed card still counts toward 21/);
 });
 
@@ -123,7 +123,7 @@ test('successful results announce next train rules without making the side job m
   assert.equal(state.phase, 'camp');
   guide = getGuideMessage(state);
   assert.equal(guide.title, TRAINS[1].name);
-  assert.match(guide.text, /\$420/);
+  assert.match(guide.text, /\$540/);
   assert.match(guide.text, new RegExp(`The \\$${state.carriedIn} you carried over already counts`));
   assert.match(guide.text, /extra \$10/);
 });
@@ -137,6 +137,7 @@ test('early departure, final victory, and failure guidance match progression rul
   state = playing([['A', 'clubs'], ['K', 'diamonds']], ['all-or-nothing', 'lucky-horseshoe'], 2);
   state.trainIndex = 2;
   state.carriageIndex = 2;
+  state.trainLoot = TRAINS[2].target;
   state = stand(state);
   assert.ok(state.trainLoot >= TRAINS[2].target);
   assert.match(getGuideMessage(state).text, /pocketed\. This is the final train/);
